@@ -1,0 +1,679 @@
+use crate::clip::Clip;
+use crate::isolation::{Stage, Worker};
+use anyhow::{Context, Result};
+use cpal::{traits::*, Device, SampleFormat, Stream};
+use crossbeam_queue::ArrayQueue;
+use rustcuster_core::*;
+use std::{
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+pub struct State {
+    pub s: Settings,
+    pub mute: bool,
+    pub voice: Stage,
+    pub strict: bool,
+    pub attenuating: bool,
+    pub voice_error: String,
+    #[serde(skip)]
+    pub voice_epoch: u64,
+    pub fixed_mode: bool,
+    pub running: Option<Mode>,
+    pub monitor: bool,
+    pub status: String,
+    pub meters: [f32; 4],
+    pub drops: usize,
+    pub health: crate::health::Health,
+    pub calibrate: usize,
+    pub report: Option<Report>,
+    pub applied: bool,
+    pub replay: bool,
+    pub buffered: usize,
+    pub freeze: bool,
+    pub frozen: bool,
+    pub record: usize,
+    pub play: usize,
+    pub ready: bool,
+}
+impl State {
+    pub fn toggle_replay(&mut self) {
+        self.replay = !self.replay;
+        if !self.replay {
+            self.buffered = 0;
+            self.freeze = false;
+            if self.frozen {
+                self.play = 0;
+                self.ready = false;
+            }
+        }
+    }
+}
+pub type Shared = Arc<Mutex<State>>;
+pub fn devices(input: bool) -> Vec<String> {
+    let h = cpal::default_host();
+    let Ok(all) = h.devices() else { return vec![] };
+    all.filter(|d| {
+        if input {
+            d.default_input_config().is_ok()
+        } else {
+            d.default_output_config().is_ok()
+        }
+    })
+    .filter_map(|d| d.name().ok())
+    .collect()
+}
+pub fn native_device(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n == "onda mic"
+        || n.ends_with("(onda mic)")
+        || n == "onda send"
+        || n.ends_with("(onda send)")
+        || n == "onda audio"
+        || n.ends_with("(onda audio)")
+        || n.contains("rustcuster microphone")
+        || n.contains("rustcuster send")
+        || n.contains("rustcuster audio")
+}
+pub fn resolve_output(outputs: &[String], choice: Option<&str>) -> String {
+    match choice {
+        None => preferred_output(outputs),
+        Some(name) if native_device(name) => outputs
+            .iter()
+            .find(|s| native_device(s))
+            .cloned()
+            .unwrap_or_default(),
+        Some(name) => outputs
+            .iter()
+            .find(|s| s.as_str() == name && virtual_device(s))
+            .cloned()
+            .unwrap_or_default(),
+    }
+}
+#[test]
+fn output_appears_after_setup_and_respects_test_mode() {
+    let native = "RustCuster Microphone";
+    let cable = "BlackHole 2ch";
+    let both = [cable.into(), native.into()];
+    assert_eq!(resolve_output(&[], None), "");
+    assert_eq!(resolve_output(&both, None), native);
+    assert_eq!(resolve_output(&both, Some("")), "");
+    assert_eq!(resolve_output(&both, Some(cable)), cable);
+    assert_eq!(resolve_output(&[cable.into()], Some(native)), "");
+    assert_eq!(resolve_output(&both, Some(native)), native);
+}
+pub fn preferred_output(outputs: &[String]) -> String {
+    outputs
+        .iter()
+        .find(|s| native_device(s))
+        .or_else(|| outputs.iter().find(|s| virtual_device(s)))
+        .cloned()
+        .unwrap_or_default()
+}
+pub fn virtual_device(name: &str) -> bool {
+    if native_device(name) {
+        return true;
+    }
+    let n = name.to_lowercase();
+    ["cable", "blackhole", "loopback", "soundflower"]
+        .iter()
+        .any(|a| n.contains(a))
+}
+#[derive(Clone)]
+struct Pipe {
+    q: Arc<ArrayQueue<f32>>,
+    errors: Arc<AtomicUsize>,
+    failed: Arc<AtomicBool>,
+}
+impl Pipe {
+    fn new() -> Self {
+        Self {
+            q: Arc::new(ArrayQueue::new(9600)),
+            errors: Default::default(),
+            failed: Default::default(),
+        }
+    }
+    fn stream(&self, name: &str, input: bool) -> Result<Stream> {
+        let d = cpal::default_host()
+            .devices()?
+            .find(|d| {
+                d.name().is_ok_and(|s| s == name)
+                    && if input {
+                        d.default_input_config().is_ok()
+                    } else {
+                        d.default_output_config().is_ok()
+                    }
+            })
+            .context("Устройство отключено")?;
+        let c = if input {
+            d.default_input_config()?
+        } else {
+            d.default_output_config()?
+        };
+        match c.sample_format() {
+            SampleFormat::F32 => self.open::<f32>(d, c.into(), input),
+            SampleFormat::I16 => self.open::<i16>(d, c.into(), input),
+            SampleFormat::I32 => self.open::<i32>(d, c.into(), input),
+            _ => anyhow::bail!("Формат устройства не поддерживается"),
+        }
+    }
+    fn open<T: cpal::SizedSample + cpal::FromSample<f32>>(
+        &self,
+        d: Device,
+        c: cpal::StreamConfig,
+        input: bool,
+    ) -> Result<Stream>
+    where
+        f32: cpal::FromSample<T>,
+    {
+        let p = self.clone();
+        let bad = self.failed.clone();
+        let err = move |_| bad.store(true, Relaxed);
+        let n = c.channels as usize;
+        let rate = c.sample_rate.0 as f64;
+        let mut pos = 0.;
+        let mut prev = 0.;
+        let stream = if input {
+            d.build_input_stream(
+                &c,
+                move |data: &[T], _| {
+                    for f in data.chunks_exact(n) {
+                        let v = f.iter().map(|x| x.to_sample::<f32>()).sum::<f32>() / n as f32;
+                        while pos < 1. {
+                            if p.q.push(prev + (v - prev) * pos as f32).is_err() {
+                                p.errors.fetch_add(1, Relaxed);
+                            }
+                            pos += rate / 48000.
+                        }
+                        prev = v;
+                        pos -= 1.;
+                    }
+                },
+                err,
+                None,
+            )?
+        } else {
+            let mut primed = false;
+            let mut next = 0.;
+            d.build_output_stream(
+                &c,
+                move |data: &mut [T], _| {
+                    let count = p.q.len();
+                    let target =
+                        (data.len() / n * 48000 / c.sample_rate.0 as usize + 480).clamp(960, 7200);
+                    if !primed && count >= target {
+                        primed = true;
+                    }
+                    let step = 48000. / rate
+                        * (1. + ((count as f64 - target as f64) / 500000.).clamp(-0.002, 0.002));
+                    for f in data.chunks_exact_mut(n) {
+                        let value = if primed {
+                            let y = prev + (next - prev) * pos as f32;
+                            pos += step;
+                            while pos >= 1. {
+                                pos -= 1.;
+                                prev = next;
+                                if let Some(v) = p.q.pop() {
+                                    next = v
+                                } else {
+                                    p.errors.fetch_add(1, Relaxed);
+                                    primed = false;
+                                    prev = 0.;
+                                    next = 0.;
+                                    pos = 0.;
+                                    break;
+                                }
+                            }
+                            y
+                        } else {
+                            0.
+                        };
+                        f.fill(T::from_sample(value))
+                    }
+                },
+                err,
+                None,
+            )?
+        };
+        stream.play()?;
+        Ok(stream)
+    }
+}
+pub struct Engine(Arc<AtomicBool>, Option<thread::JoinHandle<()>>);
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.0.store(true, Relaxed);
+        if let Some(h) = self.1.take() {
+            let _ = h.join();
+        }
+    }
+}
+impl Engine {
+    pub fn start(state: Shared, names: [String; 3]) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let quit = stop.clone();
+        let job = thread::spawn(move || {
+            while !quit.load(Relaxed) {
+                if let Err(e) = run(&state, &names, &quit) {
+                    {
+                        let mut a = state.lock().unwrap();
+                        *a = State {
+                            s: a.s,
+                            mute: a.mute || a.voice != Stage::Off,
+                            fixed_mode: a.fixed_mode,
+                            strict: a.strict,
+                            status: format!("{e} · повтор через 3 с"),
+                            ..Default::default()
+                        };
+                    }
+                    for _ in 0..30 {
+                        if quit.load(Relaxed) {
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(100))
+                    }
+                }
+            }
+        });
+        Self(stop, Some(job))
+    }
+}
+fn run(shared: &Shared, names: &[String; 3], quit: &AtomicBool) -> Result<()> {
+    anyhow::ensure!(
+        !virtual_device(&names[0])
+            && (names[1].is_empty() || virtual_device(&names[1]))
+            && !virtual_device(&names[2]),
+        "Проверьте выбор устройств"
+    );
+    let initial = shared.lock().unwrap().s;
+    let mut chain = LiveProcessor::new(RustCuster::from_settings(initial)?);
+    let mut warning = String::new();
+    let input = Pipe::new();
+    let output = Pipe::new();
+    let phones = Pipe::new();
+    let _mic = input.stream(&names[0], true)?;
+    let _cable = if names[1].is_empty() {
+        None
+    } else {
+        Some(output.stream(&names[1], false)?)
+    };
+    let mut monitor = None;
+    let mut idle = Instant::now();
+    let mut adaptive = crate::adaptive::Adaptive::new(initial.mode);
+    let mut timing = crate::health::Timing::default();
+    let mut meter = Calibration::default();
+    let mut voice_worker = Worker::default();
+    let mut recent = Clip::default();
+    let mut samples = Clip::default();
+    let mut cursor = 0;
+    let mut playback = 0;
+    let mut scale = [1.; 2];
+    {
+        let mut a = shared.lock().unwrap();
+        a.record = 0;
+        a.play = 0;
+        a.ready = false;
+        a.calibrate = 0;
+        a.report = None;
+        a.applied = false;
+        a.buffered = 0;
+        a.freeze = false;
+        a.frozen = false;
+    }
+    while !quit.load(Relaxed) {
+        anyhow::ensure!(
+            ![&input, &output, &phones]
+                .iter()
+                .any(|p| p.failed.load(Relaxed))
+                && idle.elapsed().as_secs() < 2,
+            "Сбой аудиопотока"
+        );
+        if input.q.len() < 480 {
+            thread::sleep(Duration::from_micros(500));
+            continue;
+        }
+        idle = Instant::now();
+        let (preferred, fixed, mute, listen, play, voice, epoch, strict) = {
+            let a = shared.lock().unwrap();
+            (
+                a.s,
+                a.fixed_mode,
+                a.mute,
+                a.monitor,
+                a.play,
+                a.voice,
+                a.voice_epoch,
+                a.strict,
+            )
+        };
+        if (listen || play != 0) && monitor.is_none() {
+            monitor = Some(phones.stream(&names[2], false)?)
+        } else if !listen && play == 0 && monitor.is_some() {
+            monitor = None;
+            while phones.q.pop().is_some() {}
+        }
+        let raw: Frame = std::array::from_fn(|_| input.q.pop().unwrap());
+        let mut x = raw;
+        let mut s = preferred;
+        s.mode = adaptive.target(preferred.mode, !fixed);
+        let t = Instant::now();
+        // Voice isolation replaces the generic denoiser for this stream only.
+        if voice != Stage::Off {
+            s.on[1] = false;
+        }
+        voice_worker.strict = strict;
+        let progress = voice_worker.process(epoch, voice, &mut x);
+        let suppress = voice.preparing() || progress.is_err();
+        if suppress {
+            x.fill(0.);
+        }
+        let isolated = x;
+        let update = match chain.process(s, &mut x) {
+            Ok(update) => update,
+            Err(error) => {
+                let old = chain.active().settings();
+                if old == s {
+                    return Err(error);
+                }
+                let mut a = shared.lock().unwrap();
+                if old.delay_ms() == 0 && a.s == preferred {
+                    // A failed re-enable must not start a new load every 10 ms.
+                    a.s.on[1] = false;
+                } else if fixed && a.s == preferred {
+                    a.s.mode = old.mode;
+                } else {
+                    adaptive.failed(old.mode);
+                }
+                drop(a);
+                warning = format!("Сохранён прежний режим · {error}");
+                x = isolated;
+                chain.process(old, &mut x)?
+            }
+        };
+        let mode = chain.active().settings().mode;
+        if update == Update::Switched {
+            warning.clear();
+        }
+        let ms = t.elapsed().as_secs_f32() * 1000.;
+        if update == Update::Ready && !fixed && !s.bypass && s.on[1] {
+            adaptive.observe(ms);
+        }
+        if suppress {
+            x.fill(0.);
+        }
+        if _cable.is_some() {
+            for v in x {
+                if output.q.force_push(if mute { 0. } else { v }).is_some() {
+                    output.errors.fetch_add(1, Relaxed);
+                }
+            }
+        }
+        if play != playback {
+            playback = play;
+            cursor = 0
+        }
+        if monitor.is_some() {
+            let frame = if play != 0 {
+                let mut out = samples.get(cursor, play - 1).copied().unwrap_or([0.; 480]);
+                cursor += 1;
+                for v in &mut out {
+                    *v *= scale[play - 1];
+                }
+                out
+            } else {
+                x
+            };
+            for val in frame {
+                if phones.q.force_push(val.clamp(-1., 1.)).is_some() {
+                    phones.errors.fetch_add(1, Relaxed);
+                }
+            }
+        }
+        let health = timing.push(
+            ms,
+            mode,
+            [
+                input.errors.load(Relaxed),
+                output.errors.load(Relaxed),
+                phones.errors.load(Relaxed),
+            ],
+        );
+        let mut a = shared.lock().unwrap();
+        if a.voice_epoch == epoch {
+            a.attenuating = voice_worker.attenuating();
+            match progress {
+                Ok(next) => a.voice = next,
+                Err(err) => {
+                    a.voice = Stage::Off;
+                    a.voice_epoch = a.voice_epoch.wrapping_add(1);
+                    a.mute = true;
+                    a.voice_error = format!("Передача выключена. {err}");
+                }
+            }
+        }
+        a.running = Some(mode);
+        if play != 0 && a.play == play && cursor >= samples.len() {
+            a.play = 0;
+            playback = 0;
+        }
+        if !suppress && !a.voice.preparing() {
+            update_clips(
+                &mut a,
+                &mut recent,
+                &mut samples,
+                &mut scale,
+                [raw, x],
+                mute,
+            );
+        }
+        if a.calibrate > 0 {
+            a.report = meter.push(a.calibrate, &raw);
+            a.calibrate -= 1;
+        }
+        a.health = health;
+        a.drops = health.errors.iter().sum();
+        a.meters = [
+            peak(&raw),
+            if mute { 0. } else { peak(&x) },
+            ms,
+            chain.active().reduction_db(),
+        ];
+        let msg = if a.voice.preparing() {
+            "Запись без передачи"
+        } else if a.voice == Stage::On && _cable.is_some() {
+            "В эфире · мой голос"
+        } else if update == Update::Loading {
+            "Загрузка модели…"
+        } else if !warning.is_empty() {
+            warning.as_str()
+        } else if _cable.is_none() {
+            "Проверка без передачи"
+        } else {
+            "В эфире"
+        };
+        if a.status != msg {
+            a.status = msg.into()
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn route_our_driver_before_external_cables() {
+    assert_eq!(
+        resolve_output(&["Onda Mic".into()], Some("RustCuster Microphone")),
+        "Onda Mic"
+    );
+    assert_eq!(
+        resolve_output(&["RustCuster Microphone".into()], Some("Onda Mic")),
+        "RustCuster Microphone"
+    );
+    assert!(!native_device("Honda Mic"));
+    for name in [
+        "Onda Mic",
+        "Динамики (Onda Send)",
+        "Speakers (Onda Audio)",
+        "RustCuster Microphone",
+        "Speakers (RustCuster Audio)",
+        "Динамики (RustCuster Send)",
+    ] {
+        assert_eq!(preferred_output(&["VB-Cable".into(), name.into()]), name);
+        assert!(virtual_device(name));
+    }
+    assert_eq!(preferred_output(&["MacBook Pro Speakers".into()]), "");
+    assert_eq!(preferred_output(&["BlackHole 2ch".into()]), "BlackHole 2ch");
+}
+
+// A short swept tone distinguishes a working route from a non-silent endpoint.
+fn probe() -> Frame {
+    std::array::from_fn(|i| {
+        let t = i as f32 / 480.;
+        0.06 * (std::f32::consts::PI * t).sin()
+            * (std::f32::consts::TAU * (4. * t + 14. * t * t)).sin()
+    })
+}
+fn detected(data: &[f32]) -> bool {
+    let signal = probe();
+    let norm = rms(&signal);
+    data.windows(signal.len()).any(|window| {
+        let energy = rms(window);
+        if energy < 0.0001 {
+            return false;
+        }
+        let score = window.iter().zip(&signal).map(|(x, y)| x * y).sum::<f32>();
+        score > 0.85 * energy * norm * signal.len() as f32
+    })
+}
+pub fn check_route(send: String) -> Result<()> {
+    anyhow::ensure!(native_device(&send), "Выберите Onda Mic");
+    let name = devices(true)
+        .into_iter()
+        .find(|n| native_device(n))
+        .context("Нет входа Onda Mic")?;
+    let rx = Pipe::new();
+    let tx = Pipe::new();
+    let _capture = rx.stream(&name, true)?;
+    let _render = tx.stream(&send, false)?;
+    // Drain input as we go so slow startup cannot overflow the capture queue.
+    let mut data = Vec::with_capacity(48000);
+    let start = Instant::now();
+    let mut sent = false;
+    while start.elapsed() < Duration::from_secs(1) {
+        while let Some(x) = rx.q.pop() {
+            data.push(x)
+        }
+        if !sent && data.len() >= 2400 {
+            for x in probe() {
+                tx.q.force_push(x);
+            }
+            sent = true;
+        }
+        while tx.q.len() < 7200 {
+            tx.q.force_push(0.);
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    drop(_render);
+    drop(_capture);
+    anyhow::ensure!(
+        detected(&data),
+        "Тестовый сигнал не получен. Проверьте драйвер и разрешение микрофона"
+    );
+    Ok(())
+}
+#[test]
+fn detect_only_our_probe() {
+    let mut samples = [0.; 2048];
+    assert!(!detected(&samples));
+    samples.fill(0.02);
+    assert!(!detected(&samples));
+    samples[317..797].copy_from_slice(&probe().map(|x| x * 0.1));
+    assert!(detected(&samples));
+}
+
+fn update_clips(
+    a: &mut State,
+    recent: &mut Clip,
+    samples: &mut Clip,
+    scale: &mut [f32; 2],
+    pair: [Frame; 2],
+    mute: bool,
+) {
+    if a.buffered == 0 && recent.len() > 0 {
+        *recent = Clip::default();
+    }
+    if a.frozen && !a.ready && !a.freeze {
+        *samples = Clip::default();
+        a.frozen = false;
+    }
+    if a.replay {
+        if a.freeze {
+            *samples = std::mem::take(recent);
+            *scale = samples.scale();
+            a.freeze = false;
+            a.frozen = true;
+            a.ready = true;
+        }
+        if !mute && !a.mute {
+            recent.push(pair, 1500);
+        }
+        a.buffered = recent.len();
+    }
+    if a.record > 0 {
+        if a.record == 1000 {
+            *samples = Clip::default();
+            a.frozen = false;
+            a.ready = false;
+        }
+        samples.push(pair, 1000);
+        a.record -= 1;
+        if a.record == 0 {
+            *scale = samples.scale();
+            a.ready = true;
+        }
+    }
+}
+
+#[test]
+fn replay_is_opt_in_and_clears_on_disable() {
+    let mut a = State::default();
+    let mut recent = Clip::default();
+    let mut samples = Clip::default();
+    let mut scale = [1.; 2];
+    let mut tick = |a: &mut State| {
+        update_clips(
+            a,
+            &mut recent,
+            &mut samples,
+            &mut scale,
+            [[0.1; 480]; 2],
+            a.mute,
+        );
+        (recent.len(), samples.len())
+    };
+    assert_eq!(tick(&mut a), (0, 0));
+    a.replay = true;
+    for _ in 0..1510 {
+        tick(&mut a);
+    }
+    assert_eq!(a.buffered, 1500);
+    a.freeze = true;
+    a.mute = true;
+    assert_eq!(tick(&mut a), (0, 1500));
+    assert!(a.ready && a.frozen);
+    a.toggle_replay();
+    assert_eq!(tick(&mut a), (0, 0));
+    assert!(!a.ready && !a.frozen);
+    a.record = 1000;
+    for _ in 0..1000 {
+        tick(&mut a);
+    }
+    a.toggle_replay();
+    a.toggle_replay();
+    assert_eq!(tick(&mut a), (0, 1000));
+    assert!(a.ready);
+}

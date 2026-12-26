@@ -1,0 +1,111 @@
+export component Label inherits Text {
+    color: #20232a; font-size: 14px; vertical-alignment: center;
+    overflow: elide;
+}
+
+export component Key inherits Rectangle {
+    in property <string> caption;
+    in property <bool> lit;
+    in property <bool> strong;
+    in property <bool> quiet;
+    in property <bool> tab;
+    in property <bool> segment;
+    in property <bool> danger;
+    in property <image> icon;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 36px;
+    min-width: title.preferred-width + (icon.width > 0 ? 24px : 0px) + (quiet ? 4px : 24px);
+    border-radius: segment ? 6px : 8px;
+    opacity: enabled ? 1 : 0.53;
+    private property <color> ink: strong ? white : danger ? #bf3d35 : quiet || (lit && !segment) ? #0966cc : #292f39;
+    background: strong ? (touch.pressed ? #0056be : touch.has-hover ? #187ff7 : #096ee2)
+        : touch.pressed ? #d6e3f2 : tab && lit ? #d5e5fb : segment && lit ? white
+        : touch.has-hover ? #e4eaf2 : quiet || segment || tab ? transparent : white;
+    border-width: 1px;
+    border-color: focus.has-focus ? #2285ea : tab || quiet || strong || (segment && !lit) ? transparent : #d7dce4;
+    HorizontalLayout {
+        alignment: root.tab ? start : center; padding-left: root.tab ? 12px : 0px; spacing: 9px;
+        if root.icon.width > 0: Image {source: root.icon; width: 18px; colorize: root.tab ? #096ee2 : root.ink; image-fit: contain;}
+        title := Text {
+            text: root.caption;
+            horizontal-alignment: center; vertical-alignment: center;
+            font-size: root.tab ? 14px : 13px; font-weight: root.lit || root.strong ? 650 : 500;
+            color: root.ink;
+        }
+    }
+
+    accessible-role: button;
+    accessible-label: caption;
+    accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled {root.clicked();} }
+    forward-focus: focus;
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(ev) => {
+            if ev.text == "\n" || ev.text == " " { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    touch := TouchArea {enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); }}
+}
+
+export component Meter inherits HorizontalLayout {
+    in property <float> level;
+    in property <string> caption;
+    spacing: 10px; height: 20px;
+    Label {width: 57px; text: root.caption; font-size: 13px; font-weight: 550;}
+    HorizontalLayout {
+        spacing: 2px;
+        for i in 60: Rectangle {
+            height: 10px; border-radius: 2px;
+            background: root.level < -60 + i ? #e4e8ee : i >= 56 ? #ec5341 : i >= 49 ? #e9a324 : #20af79;
+        }
+    }
+    Label {width: 70px; font-size: 13px; horizontal-alignment: right; text: root.level <= -90 ? "— дБ" : round(root.level * 10) / 10 + " дБ"; color: root.level >= -1 ? #bf362b : #495566;}
+}
+
+export component Group inherits Rectangle {
+    background: white; border-radius: 12px; border-width: 1px; border-color: #dfe3e9;
+}
+export component Line inherits Rectangle {height: 1px; background: #e7e9ee;}
+export component Heading inherits Label {font-size: 16px; font-weight: 650; height: 24px;}
+export component Subtle inherits Label {font-size: 12px; color: #647083;}
+export struct Parameter { label: string, value: float, low: float, high: float, unit: string }
+export component Fader inherits HorizontalLayout {
+    in property <Parameter> param;
+    callback edited(float);
+    spacing: 11px; height: 38px;
+    Label {width: 135px; text: root.param.label; font-size: 14px;}
+    track := Rectangle {
+        horizontal-stretch: 1; min-width: 80px;
+        accessible-role: slider; accessible-label: root.param.label;
+        accessible-value: root.param.value; accessible-value-minimum: root.param.low; accessible-value-maximum: root.param.high;
+        property <float> ratio: (root.param.value - root.param.low)/max(0.001, root.param.high - root.param.low);
+        property <float> step: root.param.high > 1000 ? 1 : 0.1;
+        property <length> pos: 8px + (self.width - 16px)*ratio;
+        Rectangle {x: 8px; width: parent.width - 16px; height: 4px; border-radius: 2px; background: #dce1e8;}
+        Rectangle {x: 8px; width: track.pos - 8px; height: 4px; border-radius: 2px; background: #0879ee;}
+        Rectangle {x: track.pos - 8px; width: 17px; height: 17px; border-radius: 8.5px; background: mouse.pressed ? #0879ee : #ffffff; border-width: 1px; border-color: keyboard.has-focus ? #0879ee : #ccd3de;}
+        function change(pos: length) {
+            root.edited(round((root.param.low + (root.param.high - root.param.low)*clamp((pos - 8px)/(self.width - 16px),0,1))/step)*step);
+        }
+        mouse := TouchArea {
+            mouse-cursor: pointer;
+            pointer-event(ev) => {if ev.kind == PointerEventKind.down {keyboard.focus(); track.change(self.mouse-x);}}
+            moved => {if self.pressed {track.change(self.mouse-x);}}
+        }
+        keyboard := FocusScope {
+            key-pressed(ev) => {
+                if ev.text == Key.LeftArrow || ev.text == Key.DownArrow {root.edited(root.param.value - track.step); return accept;}
+                if ev.text == Key.RightArrow || ev.text == Key.UpArrow {root.edited(root.param.value + track.step); return accept;}
+                if ev.text == Key.Home {root.edited(root.param.low);return accept;}
+                if ev.text == Key.End {root.edited(root.param.high);return accept;}
+                return reject;
+            }
+        }
+        accessible-action-increment => {root.edited(root.param.value + track.step);}
+        accessible-action-decrement => {root.edited(root.param.value - track.step);}
+    }
+    Label {width: 72px; horizontal-alignment: right; color: #245da6; text: round(root.param.value*10)/10 + " " + root.param.unit;}
+}

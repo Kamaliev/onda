@@ -1,0 +1,10 @@
+Scicom Voice Isolator CPU (10M INT8)
+Scicom (MSC) Bhd
+https://huggingface.co/Scicom-intl/voice-isolator-cpu/tree/e5799ee4a33539658cc349a6d1b063694e382e87/10m/int8
+Unmodified enroll.onnx and step.onnx. Apache License 2.0, see LICENSE.
+The Rust implementation of streaming inference in crates/core/src/voice.rs
+adapts the model publisher's voice_isolator/onnx_stream.py.
+
+WeSpeaker VoxCeleb ResNet34 (verify.onnx, original voxceleb_resnet34.onnx)
+https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34
+Unmodified model, Apache License 2.0 as declared in the publisher's model card.

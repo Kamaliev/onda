@@ -1,0 +1,17 @@
+[package]
+name="rustcuster-core"
+version="0.1.0"
+edition="2021"
+[dependencies]
+anyhow="1"
+nnnoiseless="0.5"
+ort="=2.0.0-rc.10"
+rustfft="6"
+serde={version="1",features=["derive"]}
+
+[dev-dependencies]
+hound="3"
+
+[[example]]
+name="owner_lab"
+path="../../experiments/owner_lab.rs"
