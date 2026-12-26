@@ -4,6 +4,13 @@
 Нейросети работают на CPU, голос обрабатывается локально. Для macOS в приложение включён отдельный установщик виртуального микрофона.
 Он запускается только по кнопке. Onda не меняет устройства по умолчанию.
 
+## Установка на Windows 11 x64
+
+Скачайте [Onda-Setup.exe](https://github.com/Kamaliev/onda/releases/latest/download/Onda-Setup.exe)
+и запустите установщик. Программа появится в меню «Пуск». Установщик без цифровой подписи.
+Для передачи звука в Discord понадобится [VB-CABLE](https://vb-audio.com/Cable/).
+Выберите CABLE Input на выходе Onda и CABLE Output в качестве микрофона Discord.
+
 ## Интерфейс Slint
 
 ![Микрофон](docs/rustcuster-0.png)
@@ -160,7 +167,7 @@ Eco работает без файлов весов. В примере для о
 включая ONNX Runtime. После сборки приложение работает офлайн.
 
 - macOS — `sh scripts/mac.sh`
-- Windows PowerShell — `.\scripts\windows.ps1` создаёт `target/release/Onda-win64.zip`.
+- Windows PowerShell — `.\scripts\windows.ps1` создаёт `target/release/Onda-Setup.exe` и `target/release/Onda-win64.zip`. Для установщика нужен Inno Setup 6 (скрипт может установить его через Chocolatey).
   Распакуйте каталог целиком. Рядом с exe должна остаться папка models.
 - Тесты — `cargo test --locked --release`.
 - Статический анализ — `cargo clippy --release --all-targets -- -D warnings`.

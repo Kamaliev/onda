@@ -26,12 +26,24 @@ jobs:
           ./queue-test.exe
       - if: runner.os == 'Windows'
         run: ./scripts/windows.ps1
+      - name: Test Windows installer
+        if: runner.os == 'Windows'
+        run: |
+          $dest = "$env:RUNNER_TEMP\Onda"
+          $setup = Start-Process target/release/Onda-Setup.exe -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dest`"" -Wait -PassThru
+          if ($setup.ExitCode) { exit $setup.ExitCode }
+          Get-ChildItem target/release/Onda-win64 -File -Recurse | ForEach-Object {
+            $path = $_.FullName.Substring((Resolve-Path target/release/Onda-win64).Path.Length + 1)
+            if ((Get-FileHash $_.FullName).Hash -ne (Get-FileHash "$dest\$path").Hash) { throw $path }
+          }
       - if: runner.os == 'macOS'
         run: sh scripts/mac.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Onda-${{ runner.os }}
-          path: target/release/Onda-*.zip
+          path: |
+            target/release/Onda-*.zip
+            target/release/Onda-Setup.exe
           if-no-files-found: error
 
   release:
@@ -55,12 +67,14 @@ jobs:
           for file in Onda.exe models/dpdfnet2_48khz_hr.onnx models/dpdfnet8_48khz_hr.onnx models/voice/{step,enroll,verify}.onnx; do
             grep -Fx "Onda-win64/$file" files.txt
           done
-          sha256sum Onda-*.zip > SHA256SUMS
+          test -s Onda-Setup.exe
+          sha256sum Onda-*.zip Onda-Setup.exe > SHA256SUMS
           cat > notes.md <<'NOTES'
-          **Windows 11 x64** — скачайте Onda-win64.zip, распакуйте целиком и запустите Onda.exe. Оставьте папку models рядом с программой.
+          **Windows 11 x64** — запустите Onda-Setup.exe для установки без прав администратора. Установщик не подписан. Для переносимой версии скачайте Onda-win64.zip, распакуйте целиком и запустите Onda.exe. Оставьте папку models рядом с программой.
 
           Для Discord отдельно установите [VB-CABLE](https://vb-audio.com/Cable/). В Onda выберите выход CABLE Input, в Discord выберите микрофон CABLE Output.
 
           **macOS на Apple Silicon** — распакуйте Onda-macOS.zip. Приложение с локальной подписью, без нотариализации Apple.
           NOTES
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag             --title "Onda $GITHUB_REF_NAME" --notes-file notes.md Onda-*.zip SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Onda $GITHUB_REF_NAME" --notes-file notes.md Onda-Setup.exe Onda-*.zip SHA256SUMS
