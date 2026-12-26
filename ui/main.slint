@@ -1,5 +1,5 @@
-import { ComboBox, LineEdit, Switch, AboutSlint } from "std-widgets.slint";
-import { Key, Label, Heading, Subtle, Group, Meter, Line, Fader, Parameter } from "widgets.slint";
+import { ScrollView, Switch, AboutSlint } from "std-widgets.slint";
+import { Theme, Sections, Select, Field, Key, Label, Heading, Subtle, Group, Meter, Line, Fader, Parameter } from "widgets.slint";
 export { Parameter }
 
 component Toggle inherits HorizontalLayout {
@@ -9,14 +9,15 @@ component Toggle inherits HorizontalLayout {
     callback activate;
     changed on => {toggle.checked = root.on;}
     height: 32px;
-    Label {text: root.caption; font-size: 13px; color: root.enabled ? #252b34 : #6c7484;}
-    toggle := Switch {checked: root.on; enabled: root.enabled; accessible-label: root.caption; toggled => {root.activate();}}
+    Label {text: root.caption; font-size: Theme.control; color: root.enabled ? #252b34 : #6c7484;}
+    toggle := Switch {checked: root.on; enabled: root.enabled; accessible-label: root.caption; toggled => {root.activate(); self.checked = root.on;}}
 }
 
 export component MainWindow inherits Window {
     title: "Onda"; background: #f7f8fa;
-    min-width: 856px; min-height: 678px; preferred-width: 940px; preferred-height: 716px;
+    min-width: 856px; min-height: 560px; preferred-width: 940px; preferred-height: 716px;
     in property <[string]> inputs;
+    in property <int> channel;
     in property <[string]> outputs;
     in property <[string]> phones;
     in property <[string]> profiles;
@@ -26,7 +27,24 @@ export component MainWindow inherits Window {
     in property <string> status;
     in property <string> status-note;
     in property <string> message;
+    in property <string> version;
+    in property <string> update-status;
+    in property <bool> update-available;
+    in property <bool> update-busy;
+    in property <bool> update-saved;
     in property <string> stats;
+    in property <string> metrics;
+    in property <string> undo-label;
+    in property <[string]> processes;
+    in-out property <string> draft;
+    in property <bool> duplicate;
+    callback check-name(string);
+    private property <bool> expanded;
+    changed message => {root.expanded = false;}
+    changed page => {body.content-y = 0px; root.expanded = false;}
+    changed rules-page => {body.content-y = 0px; if root.rules-page {root.action("processes");}}
+    changed health-page => {body.content-y = 0px;}
+    changed tone-page => {body.content-y = 0px;}
     in property <string> details;
     in property <string> calibration;
     in property <bool> strict;
@@ -67,7 +85,7 @@ export component MainWindow inherits Window {
     in-out property <int> page: 0;
     in-out property <int> effect: 4;
     in-out property <int> band: 0;
-    private property <[string]> effects: ["Фильтр гула","Шумоподавление","Экспандер","Эквалайзер","Компрессор","De-esser","Автоусиление","Лимитер","Комнатное эхо"];
+    private property <[string]> effects: ["Фильтр гула","Шумоподавление","Экспандер","Эквалайзер","Компрессор","Смягчение шипящих","Автоусиление","Лимитер","Комнатное эхо"];
     private property <[int]> offsets: [3, 0, 4, 18, 8, 13, 15, 17, 36];
     private property <[int]> counts: [1, 1, 4, 3, 5, 2, 2, 1, 2];
     callback action(string);
@@ -81,7 +99,7 @@ export component MainWindow inherits Window {
     in property <bool> can-undo;
     callback profile(string,string);
     callback add-rule(string,string);
-    callback rule-edit(int,bool);
+    callback rule-edit(int,int);
     in property <[string]> rules;
     in property <string> rule;
     in property <bool> automatic;
@@ -89,7 +107,7 @@ export component MainWindow inherits Window {
 
     icon: @image-url("icons/mark.svg");
     private property <[string]> titles: ["Микрофон","Обработка","Профили","Настройки","Диагностика","Мой голос"];
-    private property <[string]> presets: ["Natural","Gaming","Studio","Podcast","Noisy Room"];
+    private property <[string]> presets: ["Natural","Gaming","Stream","Podcast","Noisy Room"];
     private property <[string]> descriptions: ["Естественный тембр для звонков","Малая задержка для голосового чата","Ровная громкость для стримов","Тёплый голос для записи речи","Подавление постоянного шума"];
     in property <string> binding;
     in property <string> current-profile;
@@ -100,15 +118,15 @@ export component MainWindow inherits Window {
         Rectangle {
             width: 208px; background: #eceff4;
             VerticalLayout {
-                padding-left: 14px; padding-right: 14px; padding-top: 24px; padding-bottom: 20px; spacing: 5px;
+                padding-left: 14px; padding-right: 14px; padding-top: root.height < 630px ? 10px : 24px; padding-bottom: 12px; spacing: root.height < 630px ? 2px : 5px;
                 HorizontalLayout {
                     padding-left: 7px; height: 36px; alignment: start; spacing: 10px;
                     Image {width: 34px; source: @image-url("icons/mark.svg"); image-fit: contain;}
-                    Label {text: "Onda"; font-weight: 800; font-size: 22px; letter-spacing: -0.7px;}
+                    Label {text: "Onda"; font-weight: 800; font-size: Theme.title; letter-spacing: -0.7px;}
                 }
-                Rectangle {height: 18px;}
+                Rectangle {height: root.height < 630px ? 2px : 18px;}
                 for title[i] in root.titles: Key {
-                    tab: true; caption: title; lit: root.page == i;
+                    tab: true; caption: i == 3 && root.update-available ? "Настройки  ●" : title; lit: root.page == i;
                     icon: i == 0 ? @image-url("icons/mic.svg") : i == 1 ? @image-url("icons/sliders.svg") : i == 2 ? @image-url("icons/profiles.svg") : i == 3 ? @image-url("icons/settings.svg") : i == 4 ? @image-url("icons/calibrate.svg") : @image-url("icons/voice.svg");
                     clicked => {root.page = i;}
                 }
@@ -118,30 +136,28 @@ export component MainWindow inherits Window {
                     padding: 8px; spacing: 5px;
                     Toggle {caption: "Эффекты"; on: !root.bypass; activate => {root.action("bypass");}}
                     Toggle {caption: "Мониторинг"; enabled: root.active && root.has-phones; on: root.monitor; activate => {root.action("monitor");}}
+                    if !root.has-phones || !root.active: Subtle {height: 16px; text: !root.has-phones ? "Выберите наушники" : "Запустите обработку";}
                 }
-                Key {caption: root.muted ? "Включить звук" : "Отключить звук"; icon: root.muted ? @image-url("icons/mic.svg") : @image-url("icons/mute.svg"); danger: root.muted; clicked => {root.action("mute");}}
+                Key {caption: root.muted ? "Включить микрофон" : "Отключить микрофон"; icon: root.muted ? @image-url("icons/mic.svg") : @image-url("icons/mute.svg");  clicked => {root.action("mute");}}
                 Rectangle {}
                 VerticalLayout {
                     padding-left: 7px; spacing: 6px;
                     Subtle {height: 18px; text: root.rule == "" ? "Активный профиль" : "Авто · " + root.rule;}
-                    Label {height: 22px; font-size: 15px; font-weight: 600; text: root.current-profile;}
-                    Rectangle {height: 5px;}
-                    Rectangle {height: 1px; background: #d7dce4;}
-                    Subtle {height: 22px; font-size: 11px; text: root.stats;}
+                    Label {height: 36px; font-weight: 600; wrap: word-wrap; text: root.current-profile; Tooltip {text: @markdown("\{root.current-profile}");}}
                 }
             }
         }
         Rectangle {width: 1px; background: #dce0e7;}
         VerticalLayout {
-            padding-left: 28px; padding-right: 28px; padding-top: root.height < 705px ? 16px : 23px; padding-bottom: 16px; spacing: root.height < 705px ? 10px : 14px;
+            padding-left: 28px; padding-right: 28px; padding-top: root.height < 705px ? 16px : 23px; padding-bottom: 16px; spacing: root.height < 705px ? 10px : 12px;
             HorizontalLayout {
                 height: 38px; spacing: 10px;
-                Label {text: root.titles[root.page]; font-size: 24px; font-weight: 720; letter-spacing: -0.5px; min-width: 154px;}
+                Label {text: root.titles[root.page]; font-size: Theme.title; font-weight: 720; letter-spacing: -0.5px; min-width: 154px;}
                 Rectangle {
                     width: 8px;
-                    Rectangle {width: 8px; height: 8px; y: (parent.height - 8px)/2; border-radius: 4px; background: root.muted ? #df533d : root.active ? #19af74 : #9ba4b1;}
+                    Rectangle {width: 8px; height: 8px; y: (parent.height - 8px)/2; border-radius: 4px; background: root.muted ? #df533d : root.active ? Theme.signal : #9ba4b1;}
                 }
-                Subtle {text: root.status; font-size: 13px; horizontal-stretch: 0; width: min(230px, self.preferred-width + 2px);}
+                Subtle {text: root.status; color: root.muted ? Theme.danger : Theme.muted; font-size: Theme.control; horizontal-stretch: 0; width: min(230px, self.preferred-width + 2px);}
                 Rectangle {width: 3px;}
                 Key {width: 143px; strong: !root.active; danger: root.active; enabled: !root.testing; icon: @image-url("icons/power.svg"); caption: root.active ? "Остановить" : "Запустить"; clicked => {root.action("power");}}
             }
@@ -153,43 +169,53 @@ export component MainWindow inherits Window {
                     Meter {caption: "Выход"; level: root.output-db;}
                     HorizontalLayout {
                         padding-left: 66px; padding-right: 79px;
-                        for v in ["−60","−48","−36","−24","−12","0"]: Subtle {font-size: 11px; text: v; horizontal-alignment: v == "0" ? right : left; horizontal-stretch: v == "0" ? 0 : 1;}
+                        for v in ["−60","−48","−36","−24","−12","0"]: Subtle {font-size: Theme.small; text: v; horizontal-alignment: v == "0" ? right : left; horizontal-stretch: v == "0" ? 0 : 1;}
                     }
                 }
             }
-            Rectangle {
+            body := ScrollView {
                 vertical-stretch: 1;
+                horizontal-scrollbar-policy: always-off;
+                content-height: max(self.visible-height, root.page == 2 && root.rules-page ? max(426px, 290px + root.rules.length * 44px) : 426px);
+                Rectangle {
+                    x: 4px; y: 0px; width: body.visible-width - (body.visible-height < body.content-height ? 20px : 8px); height: body.content-height;
                 if root.page == 0: VerticalLayout {
                     spacing: 8px;
                     HorizontalLayout {
                         height: 30px;
                         Heading {text: "Устройства";}
                         Rectangle {}
+                        if root.active: Subtle {text: "Остановите обработку для смены устройств"; horizontal-stretch: 0;}
+                        Rectangle {width: 12px;}
                         Key {height: 30px; width: 98px; quiet: true; caption: "Обновить"; icon: @image-url("icons/refresh.svg"); enabled: root.editable; clicked => {root.action("refresh");}}
                     }
                     Group {
                         height: 143px;
                         VerticalLayout {
                             padding-left: 16px; padding-right: 16px; padding-top: 2px; padding-bottom: 2px;
-                            for title[i] in ["Источник","Выходной микрофон","Наушники"]: Rectangle {
+                            for title[i] in ["Источник","Куда передавать голос","Наушники"]: Rectangle {
                                 height: 46px;
                                 if i > 0: Line {y: 0px; x: 38px; width: parent.width - 38px;}
                                 HorizontalLayout {
                                     height: 28px; y: 9px; spacing: 11px;
                                     Rectangle {
                                         width: 26px; height: 26px; border-radius: 7px;
-                                        background: i == 0 ? #147bf3 : i == 1 ? #6e60d8 : #637286;
+                                        background: i == 0 ? Theme.accent : i == 1 ? #6e60d8 : #637286;
                                         Image {width: 17px; height: 17px; image-fit: contain;
                                             source: i == 0 ? @image-url("icons/mic.svg") : i == 1 ? @image-url("icons/route.svg") : @image-url("icons/phones.svg");}
                                     }
-                                    Label {text: title; width: 156px;}
-                                    ComboBox {
-                                        height: 28px; enabled: root.editable;
+                                    Label {text: title; width: 164px; font-size: Theme.control;}
+                                    Select {
+                                        height: 28px; enabled: root.editable; name: title;
                                         model: i == 0 ? root.inputs : i == 1 ? root.outputs : root.phones;
-                                        property <string> choice: root.selected[i];
-                                        current-value: self.choice;
-                                        changed choice => {self.current-value = self.choice;}
+                                        controlled: true; choice: root.selected[i];
                                         selected(v) => {root.choose(i,v);}
+                                    }
+                                    if i == 0: Select {
+                                        width: 90px; height: 28px; enabled: root.editable;
+                                        name: "Канал микрофона"; model: ["Авто", "1", "2", "Сумма"];
+                                        controlled: true; choice: self.model[root.channel];
+                                        selected(v) => {root.choose(5,v);}
                                     }
                                 }
                             }
@@ -208,7 +234,10 @@ export component MainWindow inherits Window {
                     Rectangle {}
                     HorizontalLayout {
                         height: 36px;
-                        Heading {text: "Звучание";}
+                        VerticalLayout {
+                            Heading {text: "Звучание";}
+                            if !root.voice-active: Subtle {height: 15px; text: root.mode == 0 ? "10 мс · низкая нагрузка" : root.mode == 1 ? "50 мс · средняя нагрузка" : "50 мс · высокая нагрузка";}
+                        }
                         Rectangle {
                             width: 314px; height: 34px; background: #e6e9ef; border-radius: 8px;
                             HorizontalLayout {
@@ -232,23 +261,21 @@ export component MainWindow inherits Window {
                         spacing: 8px; height: 36px;
                         Key {icon: @image-url("icons/record.svg"); caption: root.recording == "" ? "Записать 10 с" : root.recording; enabled: root.active && !root.voice-busy && root.recording == ""; clicked => {root.action("record");}}
                         Rectangle {}
-                        Subtle {text: "Сравнить"; horizontal-stretch: 0;}
+                        Subtle {text: !root.active ? "Сначала запустите" : !root.has-phones ? "Выберите наушники" : !root.ready ? "Запишите фразу" : "Сравнить"; horizontal-alignment: right;}
                         for name[i] in ["До","После"]: Key {width: 90px; icon: @image-url("icons/play.svg"); caption: name; enabled: root.ready && root.has-phones && !root.voice-busy; lit: root.playback == i+1; clicked => {root.choose(4,name);}}
                     }
                 }
                 if root.page == 1 && root.tone-page: VerticalLayout {
                     spacing: 10px;
-                    HorizontalLayout {height: 28px;
-                        Heading {text: "Быстрая настройка";}
-                        Key {height: 28px; quiet: true; caption: "Все эффекты"; clicked => {root.tone-page = false;}}
-                    }
+                    Sections {title: "Быстрая настройка"; first: "Все эффекты"; second: "Быстрая"; other: root.tone-page; choose(v) => {root.tone-page = v;}}
+
                     Group {height: 200px; VerticalLayout {
                         padding: 16px; spacing: 6px;
-                        Fader {param: {label:"Теплота",value:root.warm,low:-100,high:100,unit:"%"}; edited(v) => {root.tone(0,v);}}
+                        Fader {param: {label:"Теплота",value:root.warm,low:-100,high:100,unit:"%",reset:0}; edited(v) => {root.tone(0,v);}}
                         Line {}
-                        Fader {param: {label:"Разборчивость",value:root.clear-voice,low:-100,high:100,unit:"%"}; edited(v) => {root.tone(1,v);}}
+                        Fader {param: {label:"Разборчивость",value:root.clear-voice,low:-100,high:100,unit:"%",reset:0}; edited(v) => {root.tone(1,v);}}
                         Line {}
-                        Fader {param: {label:"Плотность",value:root.density,low:-100,high:100,unit:"%"}; edited(v) => {root.tone(2,v);}}
+                        Fader {param: {label:"Плотность",value:root.density,low:-100,high:100,unit:"%",reset:0}; edited(v) => {root.tone(2,v);}}
                         Subtle {text: root.bypass ? "Эффекты отключены" : "Эквалайзер · " + round(root.params[22].value*10)/10 + " / " + round(root.params[31].value*10)/10 + " дБ     Компрессор · " + round(root.params[8].value*10)/10 + " дБ";}
                     }}
                     HorizontalLayout {height: 36px; spacing: 8px;
@@ -257,25 +284,22 @@ export component MainWindow inherits Window {
                         Key {caption: root.recording == "" ? "Записать 10 с" : root.recording; enabled: root.active && !root.voice-busy && root.recording == ""; clicked => {root.action("record");}}
                         for name[i] in ["До","После"]: Key {width: 80px; caption: name; enabled: root.ready && root.has-phones && !root.voice-busy; lit: root.playback == i+1; clicked => {root.choose(4,name);}}
                     }
-                    Subtle {height: 44px; wrap: word-wrap; text: "Регуляторы меняют эквалайзер и компрессор. Запишите новую фразу после настройки, чтобы сравнить её с исходным сигналом в наушниках.";}
+                    Subtle {height: 44px; wrap: word-wrap; text: !root.active ? "Запустите обработку для записи фразы. Для сравнения выберите наушники." : !root.has-phones ? "Для сравнения выберите наушники на вкладке «Микрофон»." : "Регуляторы меняют эквалайзер и компрессор. Запишите новую фразу после настройки, чтобы сравнить её с исходным сигналом."; }
                     Rectangle {}
                 }
                 if root.page == 1 && !root.tone-page: VerticalLayout {
                     spacing: 10px;
-                    HorizontalLayout {
-                        height: 28px;
-                        Heading {text: "Эффекты";}
-                        Key {height: 28px; quiet: true; caption: "Быстрая настройка"; clicked => {root.tone-page = true;}}
-                    }
+                    Sections {title: "Эффекты"; first: "Все эффекты"; second: "Быстрая"; other: root.tone-page; choose(v) => {root.tone-page = v;}}
+
                     Group {
                         HorizontalLayout {
                             padding: 12px; spacing: 14px;
                             VerticalLayout {
-                                width: 170px; spacing: 3px;
+                                width: 182px; spacing: 3px;
                                 for name[i] in root.effects: Rectangle {
                                     height: 32px;
-                                    Key {width: parent.width; height: 32px; tab: true; lit: root.effect == i; caption: name; clicked => {root.effect = i;}}
-                                    Rectangle {x: parent.width - 17px; width: 7px; height: 7px; border-radius: 4px; background: root.enabled-fx[i] ? #1677df : #d1d6df;}
+                                    Key {width: parent.width; height: 32px; tab: true; lit: root.effect == i; caption: name; accessible-label: name + (root.enabled-fx[i] ? ", включено" : ", выключено"); clicked => {root.effect = i;}}
+                                    Rectangle {x: parent.width - 17px; width: 8px; height: 8px; border-radius: 4px; border-width: 1px; border-color: root.enabled-fx[i] ? Theme.accent : Theme.muted; background: root.enabled-fx[i] ? Theme.accent : transparent;}
                                 }
                                 Rectangle {}
                             }
@@ -285,16 +309,36 @@ export component MainWindow inherits Window {
                                 HorizontalLayout {
                                     height: 36px;
                                     Heading {text: root.effects[root.effect];}
-                                    Toggle {caption: root.enabled-fx[root.effect] ? "Включён" : "Выключен"; width: 121px; enabled: root.effect != 1 || !root.voice-active; on: root.enabled-fx[root.effect]; activate => {root.action("effect");}}
+                                    Toggle {caption: root.enabled-fx[root.effect] ? "Вкл." : "Выкл."; width: 94px; enabled: root.effect != 1 || !root.voice-active; on: root.enabled-fx[root.effect]; activate => {root.action("effect");}}
                                 }
                                 if root.effect == 3: HorizontalLayout {
                                     height: 105px; spacing: 4px;
                                     for b in 6: Rectangle {
-                                        background: b == root.band ? #e4efff : #f3f5f8; border-radius: 6px;
-                                        Rectangle {x: 4px; width: parent.width - 8px; height: 1px; y: 39px; background: #cdd5df;}
-                                        Rectangle {x: 8px; width: parent.width - 16px; height: 4px; y: 37px - root.params[19 + b*3].value*2.6px; border-radius: 2px; background: #187be7;}
-                                        Key {width: parent.width; y: 71px; height: 29px; quiet: true; caption: round(root.params[18+b*3].value) + ""; clicked => {root.band = b;}}
-                                        TouchArea {mouse-cursor: pointer; clicked => {root.band = b;}}
+                                        property <float> hz: root.params[18 + b*3].value;
+                                        property <float> gain: root.params[19 + b*3].value;
+                                        background: b == root.band ? #e4efff : band-touch.has-hover ? #e7eef9 : #f3f5f8; border-radius: 6px;
+                                        Rectangle {x: 4px; width: parent.width - 8px; height: 1px; y: 38px; background: #8795ab;}
+                                        Rectangle {width: 3px; y: min(38px, 38px - parent.gain*2.5px); height: abs(parent.gain)*2.5px; background: Theme.accent;}
+                                        Rectangle {width: 12px; height: 12px; y: 32px - parent.gain*2.5px; border-radius: 6px; background: Theme.accent; border-width: 1px; border-color: white;}
+                                        Label {y: 74px; height: 26px; width: parent.width; horizontal-alignment: center; font-size: Theme.small; text: parent.hz >= 1000 ? round(parent.hz/100)/10 + " кГц" : round(parent.hz) + " Гц";}
+                                        accessible-role: slider; accessible-label: round(self.hz) + " Гц";
+                                        accessible-value: self.gain; accessible-value-minimum: -12; accessible-value-maximum: 12;
+                                        accessible-action-increment => {root.edit(19+b*3,self.gain + 0.5);}
+                                        accessible-action-decrement => {root.edit(19+b*3,self.gain - 0.5);}
+                                        band-keys := FocusScope {
+                                            key-pressed(ev) => {
+                                                if ev.text == Key.UpArrow || ev.text == Key.DownArrow {root.band = b; root.edit(19+b*3,parent.gain + (ev.text == Key.UpArrow ? 0.5 : -0.5)); return accept;}
+                                                if ev.text == " " || ev.text == "\n" {root.band = b; return accept;}
+                                                return reject;
+                                            }
+                                        }
+                                        border-width: band-keys.has-focus ? 2px : 0px; border-color: Theme.accent;
+                                        band-touch := TouchArea {
+                                            mouse-cursor: pointer;
+                                            pointer-event(ev) => {if ev.kind == PointerEventKind.down {band-keys.focus(); root.band = b;}}
+                                            moved => {if self.pressed && self.pressed-y < 74px {root.edit(19 + b*3,clamp(round((38px - self.mouse-y)/0.25px)/10,-12,12));}}
+                                            double-clicked => {root.edit(19 + b*3,0);}
+                                        }
                                     }
                                 }
                                 if root.effect == 8: Subtle {height: 44px; wrap: word-wrap; text: "Приглушает отражения после фраз. Если теряются окончания слов, уменьшите глубину.";}
@@ -313,40 +357,39 @@ export component MainWindow inherits Window {
                 }
                 if root.page == 2 && root.rules-page: VerticalLayout {
                     spacing: 10px;
-                    HorizontalLayout {height: 30px;
-                        Heading {text: "Профили приложений";}
-                        Key {height: 28px; quiet: true; caption: "К профилям"; clicked => {root.rules-page = false;}}
-                    }
-                    Group {height: 170px; VerticalLayout {
-                        padding: 16px; spacing: 10px;
+                    Sections {title: "Профили приложений"; first: "Профили"; second: "Приложения"; other: root.rules-page; choose(v) => {root.rules-page = v;}}
+
+                    Group {height: 164px; VerticalLayout {
+                        padding: 14px; spacing: 8px;
                         Toggle {caption: "Менять профиль при запуске программ"; on: root.automatic; activate => {root.action("automatic");}}
-                        Line {}
-                        HorizontalLayout {height: 36px; spacing: 8px;
-                            process := LineEdit {placeholder-text: "Например, Discord";}
-                            profile-list := ComboBox {model: root.profiles;}
+                        HorizontalLayout {height: 36px; spacing: 10px;
+                            Select {name: "Запущенные программы"; prompt: "Из запущенных программ"; model: root.processes; selected(v) => {process.text = v;}}
+                            Key {caption: "Обновить"; clicked => {root.action("processes");}}
+                        }
+                        HorizontalLayout {height: 36px; spacing: 10px;
+                            process := Field {placeholder-text: "Имя процесса";}
+                            profile-list := Select {model: root.profiles; name: "Профиль для программы";}
                             Key {caption: "Добавить"; enabled: process.text != "" && profile-list.current-value != ""; clicked => {root.add-rule(process.text,profile-list.current-value);}}
                         }
-                        Subtle {height: 36px; wrap: word-wrap; text: root.profiles.length == 0 ? "Сначала сохраните свой профиль на вкладке «Профили»." : "Укажите имя процесса без пути. Если открыто несколько программ, действует первое подходящее правило.";}
+                        Subtle {height: 18px; text: root.profiles.length == 0 ? "Сначала сохраните профиль на вкладке «Профили»." : "Если открыто несколько программ, действует первое подходящее правило.";}
                     }}
                     Heading {text: "Приоритет правил";}
-                    Group {height: 108px; VerticalLayout {padding: 14px; spacing: 8px;
-                        if root.rules.length == 0: Subtle {text: "Пока нет правил.";}
-                        if root.rules.length > 0: VerticalLayout {spacing: 8px;
-                            rule-list := ComboBox {model: root.rules;}
-                            HorizontalLayout {height: 36px; spacing: 8px;
-                                Key {caption: "Сделать первым"; enabled: rule-list.current-index > 0; clicked => {root.rule-edit(rule-list.current-index,true);}}
-                                Key {caption: "Удалить"; danger: true; clicked => {root.rule-edit(rule-list.current-index,false);}}
-                            }
+                    Group {height: max(60px, 20px + root.rules.length*44px);
+                        if root.rules.length == 0: Subtle {x: 14px; text: "Пока нет правил.";}
+                        for rule[i] in root.rules: HorizontalLayout {
+                            x: 12px; y: 14px + i*44px; height: 36px; width: parent.width - 24px; spacing: Theme.gap;
+                            Label {text: rule; Tooltip {text: @markdown("\{rule}");}}
+                            Key {caption: "Выше"; enabled: i > 0; clicked => {root.rule-edit(i,-1);}}
+                            Key {caption: "Ниже"; enabled: i + 1 < root.rules.length; clicked => {root.rule-edit(i,1);}}
+                            Key {caption: "Удалить"; danger: true; clicked => {root.rule-edit(i,0);}}
                         }
-                    }}
+                    }
                     Rectangle {}
                 }
                 if root.page == 2 && !root.rules-page: VerticalLayout {
                     spacing: 6px;
-                    HorizontalLayout {height: 28px;
-                        Heading {text: "Готовые профили";}
-                        Key {height: 28px; quiet: true; caption: "Профили приложений"; clicked => {root.rules-page = true;}}
-                    }
+                    Sections {title: "Готовые профили"; first: "Профили"; second: "Приложения"; other: root.rules-page; choose(v) => {root.rules-page = v;}}
+
                     Group {
                         height: 174px;
                         VerticalLayout {
@@ -354,8 +397,8 @@ export component MainWindow inherits Window {
                             for title[i] in root.presets: Rectangle {
                                 height: 32px;
                                 Key {tab: true; height: 32px; width: parent.width; lit: root.preset == i; caption: title; clicked => {root.profile("preset",title);}}
-                                Label {x: 134px; width: parent.width - 177px; font-size: 13px; color: #48566b; text: root.descriptions[i];}
-                                if root.preset == i: Image {x: parent.width - 32px; width: 18px; source: @image-url("icons/check.svg"); colorize: #096ee2; image-fit: contain;}
+                                Label {x: 134px; width: parent.width - 177px; font-size: Theme.control; color: #48566b; text: root.descriptions[i];}
+                                if root.preset == i: Image {x: parent.width - 32px; width: 18px; source: @image-url("icons/check.svg"); colorize: Theme.accent; image-fit: contain;}
                             }
                         }
                     }
@@ -365,19 +408,19 @@ export component MainWindow inherits Window {
                         height: 138px;
                         VerticalLayout {padding: 12px; spacing: 6px;
                             HorizontalLayout {height: 36px; spacing: 6px;
-                                entry := LineEdit {placeholder-text: "Название профиля";}
-                                Key {caption: "Сохранить настройки"; enabled: entry.text != ""; clicked => {root.profile("save",entry.text);}}
+                                entry := Field {placeholder-text: "Название профиля"; text <=> root.draft; edited(v) => {root.check-name(v);}}
+                                Key {caption: root.duplicate ? "Заменить" : "Сохранить"; enabled: entry.text != ""; clicked => {root.profile(root.duplicate ? "replace" : "save",entry.text);}}
                             }
                             if root.profiles.length == 0: Subtle {text: "Здесь появятся сохранённые настройки микрофона.";}
                             if root.profiles.length > 0: HorizontalLayout {height: 36px; spacing: 6px;
-                                list := ComboBox {model: root.profiles;}
+                                list := Select {model: root.profiles; name: "Сохранённые профили";}
                                 Key {caption: "Применить"; enabled: list.current-value != ""; clicked => {root.profile("apply",list.current-value);}}
                                 Key {caption: "Привязать"; enabled: list.current-value != "" && root.selected[0] != "Выберите микрофон"; clicked => {root.profile("bind",list.current-value);}}
                                 Key {caption: "Удалить"; danger: true; enabled: list.current-value != ""; clicked => {root.profile("delete",list.current-value);}}
                             }
                             HorizontalLayout {
                                 height: 30px; spacing: 6px;
-                                Subtle {text: root.selected[0] + "  ·  " + (root.binding == "" ? "Без привязки" : root.binding);}
+                                Subtle {Tooltip {text: @markdown("\{parent.text}");} text: root.selected[0] + "  ·  " + (root.binding == "" ? "Без привязки" : root.binding);}
                                 if root.binding != "": Key {height: 28px; quiet: true; caption: "Отвязать"; clicked => {root.profile("unbind","");}}
                             }
                         }
@@ -385,6 +428,16 @@ export component MainWindow inherits Window {
                 }
                 if root.page == 3: VerticalLayout {
                     spacing: 12px;
+                    HorizontalLayout {
+                        height: 36px; spacing: 8px;
+                        Label {text: root.update-status; font-size: Theme.control; color: root.update-available ? Theme.accent : Theme.muted;}
+                        Key {horizontal-stretch: 0; caption: "Проверить обновления"; enabled: !root.update-busy; clicked => {root.action("check-update");}}
+                        if root.update-available: Key {
+                            horizontal-stretch: 0; caption: root.update-saved ? "Показать файл" : "Скачать";
+                            enabled: !root.update-busy; strong: true;
+                            clicked => {root.action("download-update");}
+                        }
+                    }
                     Heading {text: "Приложение";}
                     Group {
                         height: 160px;
@@ -401,7 +454,6 @@ export component MainWindow inherits Window {
                             }
                         }
                     }
-                    Rectangle {}
                     Heading {text: "О приложении";}
                     Group {
                         height: 138px;
@@ -410,7 +462,7 @@ export component MainWindow inherits Window {
                             Image {source: @image-url("icons/mark.svg"); width: 54px; image-fit: contain;}
                             VerticalLayout {
                                 alignment: center; spacing: 4px;
-                                Heading {text: "Onda";}
+                                Heading {text: "Onda " + root.version;}
                                 Subtle {text: "Локальная обработка голоса · 48 кГц"; height: 22px;}
                             }
                             AboutSlint {width: 178px; height: 110px;}
@@ -434,17 +486,17 @@ export component MainWindow inherits Window {
                                     Image {source: @image-url("icons/voice.svg"); width: 26px; height: 26px; x: 9px; y: 9px;}
                                 }
                                 VerticalLayout {
-                                    Label {text: root.voice-title; font-size: 16px; font-weight: 650;}
+                                    Label {text: root.voice-title; font-size: Theme.heading; font-weight: 650;}
                                     Subtle {text: root.voice-busy ? "В чат передаётся тишина" : root.strict ? "Scicom + WeSpeaker · локально" : "Scicom 10M · локально на CPU";}
                                 }
-                                Key {strong: !root.voice-active; danger: root.voice-ready;
+                                Key {width: 192px; horizontal-stretch: 0; strong: root.active && !root.voice-active; danger: root.voice-ready;
                                     caption: root.voice-busy ? "Отменить" : root.voice-ready ? "Отключить и удалить" : "Записать образец · 6 с";
                                     enabled: root.active && (root.voice-active || (root.recording == "" && root.calibration == ""));
                                     clicked => {root.action("voice");}
                                 }
                             }
                             Rectangle {height: 5px; background: #e6ebf2; border-radius: 3px;
-                                Rectangle {height: 5px; border-radius: 3px; background: root.voice-ready ? #1ca778 : #147bf3; width: root.voice-progress*parent.width;}
+                                Rectangle {height: 5px; border-radius: 3px; background: root.voice-ready ? Theme.signal : Theme.accent; width: root.voice-progress*parent.width;}
                             }
                             Toggle {caption: "Строгая проверка голоса"; enabled: !root.voice-active; on: root.strict; activate => {root.action("strict");}}
                             Label {height: 42px; wrap: word-wrap; text: root.voice-ready ? "Изоляция заменяет обычное шумоподавление. Она остаётся активной при отключении остальных эффектов." : "Говорите без фоновых голосов. Например, «Я проверяю микрофон перед игрой, чтобы друзья хорошо меня слышали».";}
@@ -454,7 +506,7 @@ export component MainWindow inherits Window {
                     Heading {text: "Проверка в наушниках";}
                     Group {height: 106px; VerticalLayout {
                         padding: 14px; spacing: 6px;
-                        Subtle {height: 34px; wrap: word-wrap; text: "Запишите новую фразу с фоновым голосом. Сравните, слышны ли оба голоса и сохранились ли окончания слов.";}
+                        Subtle {height: 34px; wrap: word-wrap; text: !root.voice-ready ? "Сначала запишите образец голоса. Для прослушивания выберите наушники." : "Запишите новую фразу с фоновым голосом. Сравните, слышны ли оба голоса и сохранились ли окончания слов.";}
                         HorizontalLayout {height: 36px; spacing: 8px;
                             Key {icon: @image-url("icons/record.svg"); caption: root.recording == "" ? "Записать 10 с" : root.recording; enabled: root.voice-ready && root.recording == ""; clicked => {root.action("record");}}
                             Rectangle {}
@@ -465,35 +517,32 @@ export component MainWindow inherits Window {
                 }
                 if root.page == 4 && root.health-page: VerticalLayout {
                     spacing: 10px;
-                    HorizontalLayout {height: 28px;
-                        Heading {text: "Производительность";}
-                        Key {height: 28px; quiet: true; caption: "К диагностике"; clicked => {root.health-page = false;}}
-                    }
-                    Group {height: 246px; VerticalLayout {
+                    Sections {title: "Производительность"; first: "Калибровка"; second: "Производительность"; other: root.health-page; choose(v) => {root.health-page = v;}}
+
+                    Group {height: 292px; VerticalLayout {
                         padding: 16px;
+                        Subtle {height: 22px; text: root.stats + (root.active ? "   ·   " + root.metrics : "");}
                         Label {wrap: word-wrap; text: root.health; vertical-alignment: top;}
                     }}
                     HorizontalLayout {height: 36px; spacing: 10px;
                         Subtle {wrap: word-wrap; text: "Отчёт в папке загрузок содержит только измерения и названия режимов.";}
                         Key {caption: "Сохранить отчёт"; enabled: root.report-ready; clicked => {root.action("export");}}
                     }
-                    Subtle {height: 40px; wrap: word-wrap; text: "p99 показывает, сколько времени хватило для обработки 99% блоков. Бюджет одного блока — 10 мс.";}
+                    Subtle {height: 40px; wrap: word-wrap; text: "99% блоков обрабатываются за время до p99. Чтобы звук не прерывался, каждый блок должен укладываться в 10 мс.";}
                     Rectangle {}
                 }
                 if root.page == 4 && !root.health-page: VerticalLayout {
                     spacing: 10px;
-                    HorizontalLayout {height: 28px;
-                        Heading {text: "Калибровка микрофона";}
-                        Key {height: 28px; quiet: true; caption: "Производительность"; clicked => {root.health-page = true;}}
-                    }
+                    Sections {title: "Калибровка микрофона"; first: "Калибровка"; second: "Производительность"; other: root.health-page; choose(v) => {root.health-page = v;}}
+
                     Group {
                         height: 184px;
                         VerticalLayout {
                             padding: 16px; spacing: 8px;
                             HorizontalLayout {
                                 height: 36px; spacing: 8px;
-                                Label {text: root.calibration != "" ? root.calibration : "Тест голоса и окружения"; font-weight: 600;}
-                                Key {caption: root.calibration != "" ? "Отменить" : "Начать тест · 25 с"; strong: !root.can-apply && root.calibration == ""; enabled: root.active && !root.voice-busy; clicked => {root.action("calibrate");}}
+                                Label {horizontal-stretch: 1; text: root.calibration != "" ? root.calibration : "Тест голоса и окружения"; font-weight: 600;}
+                                Key {width: 152px; caption: root.calibration != "" ? "Отменить" : "Начать тест · 25 с"; horizontal-stretch: 0; strong: root.active && !root.can-apply && root.calibration == ""; enabled: root.active && !root.voice-busy; clicked => {root.action("calibrate");}}
                                 if root.can-apply: Key {caption: "Применить"; strong: true; clicked => {root.action("apply-calibration");}}
                             }
                             Line {}
@@ -501,7 +550,7 @@ export component MainWindow inherits Window {
                                 for title[i] in ["Фон","Речь","Пик","Клавиатура"]: VerticalLayout {
                                     horizontal-stretch: 1;
                                     Subtle {text: title;}
-                                    Label {text: root.measurements[i] == "" ? "—" : root.measurements[i]; font-weight: 650; font-size: 19px;}
+                                    Label {text: root.measurements[i] == "" ? "—" : root.measurements[i]; font-weight: 650; font-size: Theme.heading;}
                                 }
                             }
                             Subtle {height: 36px; wrap: word-wrap; text: root.advice;}
@@ -518,7 +567,7 @@ export component MainWindow inherits Window {
                                 spacing: 8px; height: 36px;
                                 Key {caption: root.buffered > 0 ? "Выбрать последние " + root.buffered + " с" : "Выбрать фрагмент"; enabled: root.replay && root.buffered > 0 && root.recording == ""; clicked => {root.action("freeze");}}
                                 Rectangle {}
-                                Subtle {text: root.frozen ? "Фрагмент" : root.ready ? "Запись" : "Сравнить"; horizontal-stretch: 0;}
+                                Subtle {text: !root.has-phones ? "Нужны наушники" : root.frozen ? "Фрагмент" : root.ready ? "Запись" : "Нет записи"; horizontal-stretch: 0;}
                                 for name[i] in ["До","После"]: Key {width: 86px; icon: @image-url("icons/play.svg"); caption: name; enabled: root.ready && root.has-phones && !root.voice-busy; lit: root.playback == i+1; clicked => {root.choose(4,name);}}
                             }
                         }
@@ -526,10 +575,34 @@ export component MainWindow inherits Window {
                     Rectangle {}
                 }
             }
-            Subtle {height: 32px; wrap: word-wrap; color: root.message != "" ? #92511b : #5c687b;
-                text: root.message != "" ? root.message : root.status-note != "" ? root.status-note : root.page == 5 ? (!root.active ? "Выберите микрофон и наушники, затем запустите обработку. Для первой пробы выберите «Без передачи · тест»." : "Фильтр может пропустить чужую речь или приглушить вашу. Для приватного разговора отключите микрофон.") : root.page == 4 ? (!root.active ? "Запустите обработку для теста. Для сравнения выберите наушники на вкладке «Микрофон»." : !root.has-phones ? "Для прослушивания выберите наушники на вкладке «Микрофон»." : "При отключении повтора его фрагмент удаляется. Записи не сохраняются на диск.") : root.calibration != "" ? root.calibration : root.page == 1 ? "Синие точки отмечают включённые эффекты." : root.page == 3 ? "Настройки сохраняются на этом устройстве." : root.page == 2 ? "Готовый профиль меняет модель и параметры обработки." : root.legacy-driver ? "Установлена предыдущая версия микрофона. После обновления драйвера перезагрузите Mac." : root.waiting-driver ? "После перезагрузки выберите Onda Mic в игре или в Discord." : root.native ? "В игре выберите Onda Mic. Во время проверки в чате будет слышен тон." : root.selected[1] == "Без передачи · тест" ? "Пока голос не передаётся в игру. Выберите наушники, чтобы послушать результат." : "В игре выберите выход виртуального кабеля."; }
-            Line {}
-            Subtle {height: 16px; text: root.details;}
+                }
+            if root.page == 2 && root.undo-label != "": HorizontalLayout {
+                height: 28px; spacing: Theme.gap;
+                Label {text: root.undo-label; font-size: Theme.control;}
+                Key {height: 28px; quiet: true; horizontal-stretch: 0; caption: "Отменить"; clicked => {root.action("undo-library");}}
+            }
+            if root.message != "" || root.status-note != "": HorizontalLayout {
+                spacing: Theme.gap; height: root.expanded ? 112px : 48px;
+                alert-scroll := ScrollView {
+                    horizontal-scrollbar-policy: always-off;
+                    content-height: max(self.visible-height, notice.preferred-height);
+                    notice := Subtle {y: 0px; height: self.preferred-height; width: alert-scroll.visible-width - 12px; wrap: word-wrap; vertical-alignment: top; color: #854619;
+                        text: root.message != "" ? root.message : root.status-note;}
+                }
+                if root.expanded || notice.text.character-count > 150: Key {height: 28px; horizontal-stretch: 0; quiet: true; caption: root.expanded ? "Свернуть" : "Подробнее"; clicked => {root.expanded = !root.expanded;}}
+            }
+            if root.message == "" && root.status-note == "" && (root.page != 2 || root.undo-label == ""): Subtle {
+                height: 34px; wrap: word-wrap; vertical-alignment: top;
+                text: root.page == 5 ? (!root.active ? "Запустите обработку, чтобы записать образец. Для сравнения выберите наушники." : "Фильтр может пропустить чужую речь. Для приватного разговора отключите микрофон.") :
+                    root.page == 4 ? (root.health-page ? "Измерения обновляются раз в секунду во время обработки." : !root.active ? "Запустите обработку для теста. Для сравнения выберите наушники." : !root.has-phones ? "Для прослушивания выберите наушники на вкладке «Микрофон»." : "При отключении повтора его фрагмент удаляется.") :
+                    root.calibration != "" ? root.calibration :
+                    root.page == 1 ? (root.tone-page ? "Двойной щелчок по шкале сбрасывает параметр. Щёлкните по числу для точного ввода." : root.effect == 3 ? "Перетаскивайте точки вверх или вниз. Для точной настройки выберите полосу." : "Закрашенный кружок означает, что эффект включён. Двойной щелчок по шкале сбрасывает параметр.") :
+                    root.page == 3 ? "Настройки сохраняются на этом устройстве." :
+                    root.page == 2 ? (root.rules-page ? "Выберите работающую программу или введите имя процесса без пути." : "Готовый профиль меняет модель и параметры обработки.") :
+                    root.legacy-driver ? "Установлена предыдущая версия микрофона. После обновления драйвера перезагрузите Mac." : root.waiting-driver ? "После перезагрузки выберите Onda Mic в игре или в Discord." : root.native ? "В игре выберите Onda Mic. Во время проверки в чате будет слышен тон." : root.selected[1] == "Без передачи · тест" ? (root.has-phones ? "Голос не передаётся в игру. Для прослушивания включите мониторинг." : "Пока голос не передаётся в игру. Выберите наушники для прослушивания.") : "В игре выберите выход виртуального кабеля.";
+            }
+            if root.active: Line {}
+            if root.active: Subtle {height: 16px; text: root.details;}
         }
     }
 }

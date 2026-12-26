@@ -8,6 +8,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\target\release
 OutputBaseFilename=Onda-Setup
+SetupIconFile=..\ui\icons\onda.ico
 UninstallDisplayIcon={app}\Onda.exe
 Compression=lzma2
 SolidCompression=yes

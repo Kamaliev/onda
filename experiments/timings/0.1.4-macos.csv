@@ -1,0 +1,13 @@
+mode,path,section,rtf,p99_ms,late_blocks
+Eco,core,speech,0.003166,0.0387,0
+Eco,core,silence,0.002331,0.0286,0
+Eco,live,speech,0.003155,0.0375,0
+Eco,live,silence,0.002248,0.0244,0
+Balanced,core,speech,0.094789,1.0071,0
+Balanced,core,silence,0.093601,0.9937,0
+Balanced,live,speech,0.092504,0.9915,0
+Balanced,live,silence,0.091782,0.9609,0
+Studio,core,speech,0.243046,2.5067,0
+Studio,core,silence,0.242962,2.5146,0
+Studio,live,speech,0.240744,2.4578,0
+Studio,live,silence,0.240195,2.4789,0

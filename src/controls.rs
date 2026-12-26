@@ -2,6 +2,18 @@ use crate::{Parameter, Settings};
 
 // The same binding describes a row and edits its backing value.
 pub fn controls(s: &mut Settings, change: Option<(usize, f32)>) -> Vec<Parameter> {
+    let mut rows = parameters(s, change);
+    if change.is_none() {
+        for (row, default) in rows
+            .iter_mut()
+            .zip(parameters(&mut Settings::default(), None))
+        {
+            row.reset = default.value;
+        }
+    }
+    rows
+}
+fn parameters(s: &mut Settings, change: Option<(usize, f32)>) -> Vec<Parameter> {
     let mut rows = Vec::new();
     let mut index = 0;
     let mut add = |value: &mut f32, label: &str, low: f32, high: f32, unit: &str| {
@@ -14,6 +26,7 @@ pub fn controls(s: &mut Settings, change: Option<(usize, f32)>) -> Vec<Parameter
         }
         rows.push(Parameter {
             label: label.into(),
+            reset: 0.,
             value: *value,
             low,
             high,
@@ -21,7 +34,7 @@ pub fn controls(s: &mut Settings, change: Option<(usize, f32)>) -> Vec<Parameter
         });
     };
     add(&mut s.mix, "Шумоподавление", 0., 100., "%");
-    add(&mut s.output, "Выход", -24., 12., "дБ");
+    add(&mut s.output, "Громкость выхода", -24., 12., "дБ");
     add(&mut s.input, "Вход", -24., 24., "дБ");
     add(&mut s.hp, "Частота среза", 40., 200., "Гц");
     add(&mut s.gate[0], "Порог", -80., -20., "дБ");

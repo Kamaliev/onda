@@ -244,7 +244,14 @@ impl MatchWindow {
         }
         self.gain.apply(out);
         let buf = buffer?;
-        if !check || self.count < 45 || !self.count.is_multiple_of(15) {
+        // While a confirmed owner is protected, mismatches cannot change
+        // the gain. Restore the 150 ms cadence before protection expires.
+        let stride = if self.count + 15 < self.protect_until {
+            30
+        } else {
+            15
+        };
+        if !check || self.count < 45 || !self.count.is_multiple_of(stride) {
             return None;
         }
         buf.clear();
@@ -292,4 +299,20 @@ fn hold_owner_through_brief_uncertainty() {
     }
     m.observe(m.count, 0.15);
     assert!(m.attenuating());
+}
+
+#[test]
+fn confirmed_owner_reduces_checks_only_during_protection() {
+    let mut m = MatchWindow::default();
+    let mut jobs = Vec::new();
+    let mut buf = Vec::new();
+    for i in 1..=150 {
+        if let Some(at) = m.process(&[0.1; 160], &mut [0.1; 160], Some(&mut buf)) {
+            jobs.push(at);
+        }
+        if i == 45 {
+            m.observe(i, 0.65);
+        }
+    }
+    assert_eq!(jobs, [45, 60, 90, 120, 135, 150]);
 }

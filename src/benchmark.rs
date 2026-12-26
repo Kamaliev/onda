@@ -9,6 +9,8 @@ pub fn benchmark(file: &str) -> anyhow::Result<()> {
         .samples::<i16>()
         .map(|x| x.map(|v| v as f32 / 32768.))
         .collect::<Result<Vec<_>, _>>()?;
+    anyhow::ensure!(raw.len() >= 480, "WAV короче одного блока");
+    let mut csv = String::from("mode,rtf,p99_ms,late_blocks\n");
     for mode in 0..3 {
         let mut settings = Settings {
             mode: Mode::try_from(mode)?,
@@ -19,13 +21,20 @@ pub fn benchmark(file: &str) -> anyhow::Result<()> {
         settings.on[1] = true;
         let mut model = Onda::from_settings(settings)?;
         let mut y = Vec::with_capacity(raw.len());
+        let mut times = Vec::with_capacity(raw.len() / 480);
         let start = std::time::Instant::now();
         for &chunk in raw.as_chunks::<480>().0 {
             let mut x = chunk;
+            let t = std::time::Instant::now();
             model.process(&mut x)?;
+            times.push(t.elapsed().as_secs_f64() * 1000.);
             y.extend(x)
         }
         let rtf = start.elapsed().as_secs_f32() * 48000. / y.len() as f32;
+        times.sort_unstable_by(f64::total_cmp);
+        let p99 = times[(times.len() * 99).div_ceil(100) - 1];
+        let late = times.iter().filter(|&&ms| ms > 10.).count();
+        csv.push_str(&format!("{:?},{rtf:.6},{p99:.4},{late}\n", settings.mode));
         let corr = (0..10)
             .map(|d| {
                 raw.iter()
@@ -41,6 +50,7 @@ pub fn benchmark(file: &str) -> anyhow::Result<()> {
         }
         out.finalize()?;
     }
+    std::fs::write(format!("{file}.csv"), csv)?;
     Ok(())
 }
 

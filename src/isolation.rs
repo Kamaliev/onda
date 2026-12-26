@@ -126,6 +126,11 @@ pub struct Worker {
     up: Rate,
 }
 impl Worker {
+    pub fn disable_check(&mut self) {
+        if let Some(session) = self.active.as_mut() {
+            session.check = None;
+        }
+    }
     pub fn attenuating(&self) -> bool {
         self.active
             .as_ref()

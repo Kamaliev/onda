@@ -97,3 +97,48 @@ fn same_mode_reloads_in_background_after_bypass() {
     }
     assert!(live.active().settings() == s);
 }
+
+#[test]
+fn disabling_noise_crossfades_into_dry_audio() {
+    let mut s = Settings {
+        mode: Mode::Eco,
+        on: [false; 8],
+        mix: 0.,
+        ..Default::default()
+    };
+    s.on[1] = true;
+    let mut live = LiveProcessor::new(Onda::from_settings(s).unwrap());
+    live.process(s, &mut [0.25; 480]).unwrap();
+    s.on[1] = false;
+    let mut x = [-0.25; 480];
+    live.process(s, &mut x).unwrap();
+    assert!(x[0] > 0.24 && x[239].abs() < 0.001 && x[479] == -0.25);
+}
+
+#[test]
+fn quiet_onset_stays_at_the_same_delay_after_standby() {
+    let mut s = Settings {
+        mode: Mode::Balanced,
+        on: [false; 8],
+        mix: 0.,
+        ..Default::default()
+    };
+    s.on[1] = true;
+    let mut live = LiveProcessor::new(Onda::from_settings(s).unwrap());
+    for i in 0..100 {
+        let mut x = [match i {
+            80 => 0.0001,
+            81 => 0.01,
+            _ => 0.,
+        }; 480];
+        live.process(s, &mut x).unwrap();
+        assert_eq!(
+            x[0],
+            match i {
+                85 => 0.0001,
+                86 => 0.01,
+                _ => 0.,
+            }
+        );
+    }
+}

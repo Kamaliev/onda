@@ -17,9 +17,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo fmt --all -- --check
       - name: Prepare ort-sys DLL destinations before tests
         if: runner.os == 'Windows'
         run: ./scripts/prepare-windows.ps1
+      - run: cargo clippy --locked --workspace --release --all-targets -- -D warnings
       - run: cargo test --locked --release
       - run: cargo test --locked --release -p onda-core --example owner_lab
       - name: Check audio queue with MSVC
@@ -50,6 +58,21 @@ jobs:
           }
       - if: runner.os == 'macOS'
         run: sh scripts/mac.sh
+      - run: python3 scripts/benchmark.py
+        if: runner.os == 'macOS'
+      - run: python scripts/benchmark.py
+        if: runner.os == 'Windows'
+      - name: Compare one minute of speech and one minute of silence
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/pause.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: timings-${{ runner.os }}
+          path: |
+            target/benchmark.wav.csv
+            target/pause.csv
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: Onda-${{ runner.os }}

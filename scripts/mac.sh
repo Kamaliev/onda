@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+version=$(sh scripts/version.sh)
 cargo build --locked --release
 app=target/release/Onda.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/models"
@@ -11,7 +12,7 @@ cp target/release/onda "$app/Contents/MacOS/Onda"
 cp models/*.onnx models/LICENSE "$app/Contents/Resources/models/"
 mkdir -p "$app/Contents/Resources/models/voice"
 cp models/voice/* "$app/Contents/Resources/models/voice/"
-cat > "$app/Contents/Info.plist" <<'PLIST'
+cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -20,8 +21,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIconFile</key><string>Onda.icns</string>
 <key>CFBundleName</key><string>Onda</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.4</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleVersion</key><string>$version</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>Локальная обработка вашего голоса для игр и звонков.</string>
 </dict></plist>

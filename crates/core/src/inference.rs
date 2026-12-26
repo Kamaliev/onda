@@ -8,7 +8,44 @@ pub enum Model {
     Eco(Box<nnnoiseless::DenoiseState<'static>>),
     Net(Box<Net>),
 }
+struct Silence {
+    vad: Box<nnnoiseless::DenoiseState<'static>>,
+    quiet: u8,
+    warm: u8,
+    delayed: [Frame; 4],
+}
+impl Default for Silence {
+    fn default() -> Self {
+        Self {
+            vad: nnnoiseless::DenoiseState::new(),
+            quiet: 0,
+            warm: 0,
+            delayed: [[0.; 480]; 4],
+        }
+    }
+}
+impl Silence {
+    // RNNoise delays by one frame, DPDFNet by five. Keep their timelines aligned.
+    fn observe(&mut self, input: &Frame) -> (Frame, bool) {
+        let mut eco = [0.; 480];
+        let probability = self.vad.process_frame(&mut eco, &input.map(|v| v * 32768.));
+        let out = self.delayed[0];
+        self.delayed.rotate_left(1);
+        self.delayed[3] = eco.map(|v| v / 32768.);
+        if probability < 0.15 && crate::peak(input) < 0.002 {
+            self.quiet = self.quiet.saturating_add(1);
+        } else {
+            self.quiet = 0;
+        }
+        let idle = self.quiet >= 40;
+        if idle {
+            self.warm = 5;
+        }
+        (out, idle)
+    }
+}
 pub struct Net {
+    silence: Silence,
     session: Session,
     state: Vec<f32>,
     shape: Vec<i64>,
@@ -71,6 +108,7 @@ impl Model {
             (p * 0.5 * ((i as f32 + 0.5) * p / 960.).sin().powi(2)).sin()
         });
         Ok(Self::Net(Box::new(Net {
+            silence: Silence::default(),
             session,
             state,
             shape,
@@ -81,7 +119,7 @@ impl Model {
             scratch,
         })))
     }
-    pub fn run(&mut self, history: &[Frame; 5], x: &mut Frame, mix: f32) -> Result<()> {
+    pub fn run(&mut self, history: &[Frame; 5], x: &mut Frame, mix: f32, live: bool) -> Result<()> {
         let mut y = [0.; 480];
         let delay = match self {
             Self::Eco(m) => {
@@ -92,6 +130,17 @@ impl Model {
                 1
             }
             Self::Net(n) => {
+                let (eco, idle) = if live {
+                    n.silence.observe(x)
+                } else {
+                    ([0.; 480], false)
+                };
+                if idle {
+                    for i in 0..480 {
+                        x[i] = history[0][i] * (1. - mix) + mix * eco[i];
+                    }
+                    return Ok(());
+                }
                 let mut buf: [C; 960] = std::array::from_fn(|i| {
                     C::new(
                         n.window[i] * if i < 480 { history[4][i] } else { x[i - 480] },
@@ -128,6 +177,10 @@ impl Model {
                     y[i] = n.tail[i] + buf[i].re * n.window[i] / 960.;
                     n.tail[i] = buf[i + 480].re * n.window[i + 480] / 960.
                 }
+                if n.silence.warm > 0 {
+                    n.silence.warm -= 1;
+                    y = eco;
+                }
                 5
             }
         };
@@ -147,7 +200,7 @@ fn smoke() {
         for t in 0..100 {
             let raw = std::array::from_fn(|i| ((i + t * 480) as f32 * 0.05).sin() * 0.1);
             let mut x = raw;
-            m.run(&h, &mut x, 1.).unwrap();
+            m.run(&h, &mut x, 1., false).unwrap();
             sum += x.iter().map(|x| x.abs()).sum::<f32>();
             h.rotate_left(1);
             h[4] = raw;
@@ -155,4 +208,20 @@ fn smoke() {
         println!("{mode:?}: {:?} per second, sum {sum}", start.elapsed());
         assert!(sum.is_finite() && sum > 0.);
     }
+}
+
+#[test]
+fn silence_holds_then_wakes_immediately() {
+    let mut gate = Silence::default();
+    for _ in 0..39 {
+        assert!(!gate.observe(&[0.; 480]).1);
+    }
+    for _ in 0..120 {
+        gate.observe(&[0.; 480]);
+    }
+    assert!(gate.observe(&[0.; 480]).1);
+    let mut onset = [0.; 480];
+    onset[0] = 0.0021;
+    assert!(!gate.observe(&onset).1);
+    assert_eq!(gate.warm, 5);
 }

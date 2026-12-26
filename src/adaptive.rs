@@ -31,7 +31,7 @@ impl Adaptive {
         self.wait = (self.wait * 2).min(12000);
     }
     pub fn observe(&mut self, ms: f32) {
-        if ms > 10. {
+        if ms >= 7.5 {
             self.pressure = self.pressure.saturating_add(1);
         } else {
             self.pressure = self.pressure.saturating_sub(1);
@@ -41,7 +41,7 @@ impl Adaptive {
                 self.wait = (self.wait * 2).min(12000);
             }
             self.target = match self.target {
-                Mode::Studio => Mode::Balanced,
+                Mode::Studio if ms < 12. => Mode::Balanced,
                 _ => Mode::Eco,
             };
             self.pressure = 0;
@@ -106,4 +106,18 @@ mod tests {
         frames(&mut a, 3000, 1.);
         assert_eq!(a.target, Eco);
     }
+}
+
+#[test]
+fn early_pressure_and_emergency() {
+    let mut a = Adaptive::new(Mode::Studio);
+    for _ in 0..5 {
+        a.observe(7.6);
+    }
+    assert_eq!(a.target, Mode::Balanced);
+    let mut a = Adaptive::new(Mode::Studio);
+    for _ in 0..5 {
+        a.observe(13.);
+    }
+    assert_eq!(a.target, Mode::Eco);
 }

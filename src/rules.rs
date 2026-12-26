@@ -40,8 +40,7 @@ impl Automation {
     }
 }
 
-pub fn processes() -> HashSet<String> {
-    let mut system = System::new();
+pub fn processes(system: &mut System) -> HashSet<String> {
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     system
         .processes()
@@ -87,7 +86,7 @@ fn priority_and_restore() {
 fn detect_own_process() {
     let own = std::env::current_exe().unwrap();
     let name = key(&own.file_name().unwrap().to_string_lossy());
-    assert!(processes()
+    assert!(processes(&mut System::new())
         .iter()
         .any(|p| p.starts_with("onda") && name.starts_with(p)));
 }

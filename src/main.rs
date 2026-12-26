@@ -6,9 +6,12 @@ mod clip;
 mod health;
 mod isolation;
 mod legacy;
+mod priority;
 mod rules;
+mod signal;
 mod speaker;
 mod tone;
+mod updates;
 use audio::*;
 mod controls;
 use controls::controls;
@@ -29,6 +32,8 @@ use tray_icon::{
 };
 #[derive(Default, Serialize, Deserialize, PartialEq, Clone)]
 struct Config {
+    #[serde(default)]
+    channel: u8,
     #[serde(default)]
     fixed_mode: bool,
     #[serde(default)]
@@ -52,6 +57,7 @@ fn path() -> PathBuf {
 struct Tray {
     icon: TrayIcon,
     status: MenuItem,
+    mute_item: MenuItem,
     profile: MenuItem,
     profiles: Submenu,
     names: Vec<String>,
@@ -80,7 +86,7 @@ impl Tray {
         let status = if !active {
             "Остановлено".to_string()
         } else if state.mute {
-            "Звук выключен".to_string()
+            "Микрофон отключён".to_string()
         } else {
             format!(
                 "{} · {:.0} дБ",
@@ -112,6 +118,11 @@ impl Tray {
         };
         let line = format!("{profile} · {route}");
         if self.last != status || self.last_profile != line {
+            self.mute_item.set_text(if state.mute {
+                "Включить микрофон"
+            } else {
+                "Отключить микрофон"
+            });
             self.status.set_text(&status);
             self.profile.set_text(&line);
             self.icon.set_tooltip(Some(format!("{status} · {line}")))?;
@@ -131,29 +142,37 @@ fn tray() -> anyhow::Result<Tray> {
         presets.append(&MenuItem::with_id(format!("preset/{i}"), name, true, None))?;
     }
     menu.append_items(&[&status, &profile, &presets, &profiles])?;
+    let mute_item = MenuItem::with_id("mute", "Отключить микрофон", true, None);
+    menu.append(&mute_item)?;
     for (id, label) in [
         ("show", "Открыть Onda"),
-        ("mute", "Вкл / выкл микрофон"),
         ("bypass", "Вкл / выкл эффекты"),
         ("stop", "Остановить обработку"),
         ("exit", "Выйти"),
     ] {
         menu.append(&MenuItem::with_id(id, label, true, None))?
     }
-    let mut icon = vec![0; 32 * 32 * 4];
-    for y in 0..32usize {
-        for x in 0..32 {
-            if y.abs_diff(16) < [5, 11, 15, 9, 5][(x / 7).min(4)] && x % 7 < 4 {
-                icon[(y * 32 + x) * 4..][..4].copy_from_slice(&[24, 117, 230, 255])
+    #[cfg(windows)]
+    let icon = Icon::from_resource(1, Some((32, 32)))?;
+    #[cfg(not(windows))]
+    let icon = {
+        let mut icon = vec![0; 32 * 32 * 4];
+        for y in 0..32usize {
+            for x in 0..32 {
+                if y.abs_diff(16) < [5, 11, 15, 9, 5][(x / 7).min(4)] && x % 7 < 4 {
+                    icon[(y * 32 + x) * 4..][..4].copy_from_slice(&[24, 117, 230, 255])
+                }
             }
         }
-    }
+        Icon::from_rgba(icon, 32, 32)?
+    };
     let icon = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_icon(Icon::from_rgba(icon, 32, 32)?)
+        .with_icon(icon)
         .build()?;
     Ok(Tray {
         icon,
+        mute_item,
         status,
         profile,
         profiles,
@@ -171,6 +190,8 @@ fn launch() -> anyhow::Result<auto_launch::AutoLaunch> {
 }
 #[derive(Default)]
 struct App {
+    updates: updates::Updates,
+    levels_only: bool,
     state: State,
     active: bool,
     host_pid: u32,
@@ -216,6 +237,7 @@ fn installer() -> Option<PathBuf> {
 }
 impl App {
     fn new(ui: &MainWindow) -> anyhow::Result<Self> {
+        ui.set_version(env!("CARGO_PKG_VERSION").into());
         let hello = request(Request::Hello)?;
         ui.set_shortcuts(
             if hello.keys {
@@ -226,13 +248,14 @@ impl App {
             .into(),
         );
         let mut app = Self {
-            state: hello.state,
+            state: hello.state.unwrap(),
             active: hello.active,
             config: hello.config.unwrap(),
             host_pid: hello.pid,
             rule: hello.rule,
             ..Default::default()
         };
+        ui.set_undo_label(hello.undo_label.into());
         if let Some(e) = hello.error {
             ui.set_message(e.into());
         }
@@ -249,12 +272,19 @@ impl App {
                     ui.set_message(error.into())
                 }
                 if let Some(config) = reply.config {
+                    ui.set_undo_label(reply.undo_label.into());
                     self.config = config;
                     self.profiles(ui);
                 }
                 self.rule = reply.rule;
                 self.active = reply.active;
-                self.state = reply.state;
+                self.levels_only = reply.levels.is_some();
+                if let Some(levels) = reply.levels {
+                    self.state.meters = levels;
+                }
+                if let Some(state) = reply.state {
+                    self.state = state;
+                }
                 if reply.raise {
                     let _ = ui.show();
                     ui.window().set_minimized(false);
@@ -358,6 +388,7 @@ impl App {
     }
     fn profiles(&self, ui: &MainWindow) {
         ui.set_profiles(strings(self.config.profiles.keys().cloned()));
+        ui.set_duplicate(self.config.profiles.contains_key(ui.get_draft().trim()));
         ui.set_rules(strings(
             self.config
                 .rules
@@ -380,9 +411,12 @@ impl App {
                     self.send(ui, Request::Configure(*s))
                 }
             }
-            "save" if !name.is_empty() => {
+            "save" if self.config.profiles.contains_key(name) => {
+                ui.set_message("Это имя уже занято. Нажмите «Заменить» или измените имя.".into());
+                return;
+            }
+            "save" | "replace" if !name.is_empty() => {
                 self.config.profiles.insert(name.into(), self.state.s);
-                ui.set_message(format!("Сохранён профиль «{name}»").into());
             }
             "bind" => self.send(ui, Request::Bind(Some(name.to_string()))),
             "unbind" => self.send(ui, Request::Bind(None)),
@@ -391,7 +425,7 @@ impl App {
             }
             _ => return,
         }
-        if matches!(op, "delete" | "save") {
+        if matches!(op, "delete" | "save" | "replace") {
             self.send(ui, Request::Profiles(self.config.profiles.clone()));
             self.profiles(ui)
         }
@@ -414,7 +448,6 @@ impl App {
                     self.creating_mic = false;
                     self.config.output_choice = Some(self.config.names[1].clone());
                 }
-                self.selections(ui);
                 if !self.active {
                     self.send(
                         ui,
@@ -424,6 +457,7 @@ impl App {
                         ),
                     )
                 }
+                self.selections(ui);
             }
             3 => self.send(
                 ui,
@@ -433,15 +467,35 @@ impl App {
                     _ => Mode::Balanced,
                 }),
             ),
+            5 => self.send(
+                ui,
+                Request::Channel(match value {
+                    "1" => 1,
+                    "2" => 2,
+                    "Сумма" => 3,
+                    _ => 0,
+                }),
+            ),
             4 => self.send(ui, Request::Play(if value == "До" { 1 } else { 2 })),
             _ => {}
         }
     }
     fn action(&mut self, ui: &MainWindow, op: &str) -> anyhow::Result<()> {
         match op {
+            "check-update" => self.updates.check(ui),
+            "download-update" => self.updates.download(ui)?,
             "power" if self.active => self.send(ui, Request::Stop),
             "power" => self.send(ui, Request::Start(self.config.names.clone())),
             "refresh" => self.refresh(ui),
+            "undo-library" => self.send(ui, Request::UndoLibrary),
+            "processes" => {
+                let mut apps = rules::processes(&mut sysinfo::System::new())
+                    .into_iter()
+                    .filter(|n| !n.is_empty())
+                    .collect::<Vec<_>>();
+                apps.sort();
+                ui.set_processes(strings(apps));
+            }
             "test" => {
                 let send = self.config.names[1].clone();
                 self.test = Some(std::thread::spawn(move || check_route(send)))
@@ -585,23 +639,11 @@ impl App {
         });
         ui.set_bypass(a.s.bypass);
         ui.set_testing(self.test.is_some());
+        ui.set_channel(i32::from(self.config.channel));
         ui.set_monitor(a.monitor);
         ui.set_ready(active && a.ready);
         ui.set_playback(a.play as i32);
-        let fall = |previous: f32, peak: f32| {
-            let value = db(peak).max(previous - 2.4);
-            if !active || value < -60. {
-                -100.
-            } else {
-                value
-            }
-        };
-        ui.set_input_db(fall(ui.get_input_db(), a.meters[0]));
-        ui.set_output_db(if a.mute {
-            -100.
-        } else {
-            fall(ui.get_output_db(), a.meters[1])
-        });
+        self.levels(ui);
         let long_status = a.status.chars().count() > 30;
         ui.set_status_note(
             if !a.voice_error.is_empty() {
@@ -615,7 +657,7 @@ impl App {
         );
         ui.set_status(
             if a.mute {
-                "Звук выключен"
+                "Микрофон отключён"
             } else if !active {
                 "Остановлено"
             } else if long_status {
@@ -679,21 +721,59 @@ impl App {
         let mode = a.running.unwrap_or(a.s.mode);
         let actual = Settings { mode, ..a.s };
         let prefix = match a.voice {
-            Stage::On => "Мой голос · 12 мс".to_string(),
+            Stage::On => "Мой голос · модель 12 мс".to_string(),
             Stage::Capture(_) | Stage::Loading => "Образец · передача приостановлена".to_string(),
             Stage::Off => format!(
-                "{}{mode:?} · {} мс",
+                "{}{mode:?} · модель {} мс",
                 if mode != a.s.mode { "Авто · " } else { "" },
                 actual.delay_ms()
             ),
         };
-        ui.set_details(
+        ui.set_metrics(
             format!(
-                "{prefix}    DSP {:.1} мс    Сжатие {:.1} дБ    Пропуски {}",
+                "DSP {:.1} мс  ·  Сжатие {:.1} дБ  ·  Пропуски {}",
                 a.meters[2], a.meters[3], a.drops
             )
             .into(),
         );
+        ui.set_details(if !active {
+            "".into()
+        } else {
+            format!(
+                "{prefix}  ·  всего ≈{} мс{}",
+                if a.voice == Stage::On {
+                    12
+                } else {
+                    actual.delay_ms()
+                } + h.queue_ms as usize
+                    + h.buffer_ms as usize
+                    + usize::from(!actual.bypass && actual.on[7]),
+                if a.drops > 0 {
+                    format!("  ·  Пропуски {}", a.drops)
+                } else {
+                    String::new()
+                }
+            )
+            .into()
+        });
+    }
+    fn levels(&self, ui: &MainWindow) {
+        let a = &self.state;
+        let active = self.active;
+        let fall = |previous: f32, peak: f32| {
+            let value = db(peak).max(previous - 2.4);
+            if !active || value < -60. {
+                -100.
+            } else {
+                value
+            }
+        };
+        ui.set_input_db(fall(ui.get_input_db(), a.meters[0]));
+        ui.set_output_db(if a.mute {
+            -100.
+        } else {
+            fall(ui.get_output_db(), a.meters[1])
+        });
     }
     fn stats(&mut self, ui: &MainWindow) {
         if let Ok(id) = sysinfo::get_current_pid() {
@@ -775,6 +855,9 @@ fn main() -> anyhow::Result<()> {
     callback!(on_rule_edit, |app, ui, i, raise| {
         app.send(ui, Request::RuleEdit(i as usize, raise));
     });
+    callback!(on_check_name, |app, ui, name| {
+        ui.set_duplicate(app.config.profiles.contains_key(name.trim()));
+    });
     callback!(on_profile, |app, ui, op, name| {
         app.profile(ui, &op, &name);
     });
@@ -798,10 +881,13 @@ fn main() -> anyhow::Result<()> {
         }
         let tick = last.elapsed() >= Duration::from_secs(1);
         if ui.window().is_visible() {
-            if tick || app.active || app.test.is_some() {
+            if app.levels_only && !tick && app.test.is_none() {
+                app.levels(&ui);
+            } else if tick || app.active || app.test.is_some() {
                 app.sync(&ui);
             }
             if tick {
+                app.updates.tick(&ui);
                 app.watch_setup(&ui);
                 app.stats(&ui)
             }

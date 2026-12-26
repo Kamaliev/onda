@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+version=$(sh scripts/version.sh)
 lib=target/driver-src/libASPL
 rev=633e0f70203edd87d320fc5a3cae901e1363aac5
 if [ ! -d "$lib/.git" ]; then
@@ -15,7 +16,7 @@ cp "$lib"/LICENSE* "$out/Resources/"
 sed -e 's/${MACOSX_BUNDLE_EXECUTABLE_NAME}/OndaHAL/g' \
     -e 's/${MACOSX_BUNDLE_GUI_IDENTIFIER}/local.onda.hal/g' \
     -e 's/${MACOSX_BUNDLE_BUNDLE_NAME}/Onda Mic/g' \
-    -e 's/${MACOSX_BUNDLE_SHORT_VERSION_STRING}/0.1.4/g' \
+    -e 's/${MACOSX_BUNDLE_SHORT_VERSION_STRING}/'"$version"'/g' \
     -e 's/${DRIVER_UID}/48AA09BE-A76B-4272-A915-490CF498CC8F/g' \
     -e 's/${DRIVER_ENTRYPOINT}/OndaFactory/g' \
     -e 's/${MACOSX_BUNDLE_COPYRIGHT}/Onda/g' \
@@ -32,5 +33,5 @@ ditto target/release/Onda.driver "$stage/Onda.driver"
 pkgbuild --analyze --root "$stage" target/hal/components.plist
 plutil -replace 0.BundleIsRelocatable -bool NO target/hal/components.plist
 pkgbuild --scripts drivers/macos/installer --root "$stage" --component-plist target/hal/components.plist --install-location /Library/Audio/Plug-Ins/HAL \
-  --identifier local.onda.hal.pkg --version 0.1.4 --ownership recommended \
+  --identifier local.onda.hal.pkg --version "$version" --ownership recommended \
   target/release/Onda-Microphone.pkg

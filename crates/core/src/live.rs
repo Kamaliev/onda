@@ -29,10 +29,17 @@ impl LiveProcessor {
     /// settings to active().settings() before submitting the same frame again.
     pub fn process(&mut self, requested: Settings, frame: &mut Frame) -> Result<Update> {
         requested.validate()?;
+        self.active.chain.live = true;
         let wanted = requested.model_mode();
         let ready = wanted.is_none()
             || (self.active.chain.model.is_some() && self.active.settings.model_mode() == wanted);
+        let mut outgoing = None;
         if ready {
+            if !requested.bypass && wanted.is_none() && self.active.chain.model.is_some() {
+                let mut old = *frame;
+                self.active.process(&mut old)?;
+                outgoing = Some(old);
+            }
             if wanted.is_none() {
                 if let Some(model) = self.active.chain.model.take() {
                     // Session destruction can outlast the audio budget.
@@ -65,6 +72,12 @@ impl LiveProcessor {
         }
         if ready {
             self.active.process(frame)?;
+            if let Some(old) = outgoing {
+                for (i, v) in frame.iter_mut().enumerate() {
+                    let t = (i + 1) as f32 / crate::FRAME_SIZE as f32;
+                    *v = old[i] * (1. - t) + *v * t;
+                }
+            }
             return Ok(Update::Ready);
         }
         if self.pending.is_none() && self.warming.is_none() {
@@ -80,6 +93,7 @@ impl LiveProcessor {
         if let Some((next, left)) = &mut self.warming {
             let mut wet = *frame;
             next.configure(requested)?;
+            next.chain.live = true;
             next.process(&mut wet)?;
             self.active.process(frame)?;
             if *left == 0 {

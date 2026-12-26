@@ -12,7 +12,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct State {
     pub s: Settings,
     pub mute: bool,
@@ -41,6 +41,10 @@ pub struct State {
     pub ready: bool,
 }
 impl State {
+    fn stop_monitor(&mut self) {
+        self.monitor = false;
+        self.play = 0;
+    }
     pub fn toggle_replay(&mut self) {
         self.replay = !self.replay;
         if !self.replay {
@@ -54,20 +58,54 @@ impl State {
     }
 }
 pub type Shared = Arc<Mutex<State>>;
-pub fn devices(input: bool) -> Vec<String> {
-    let h = cpal::default_host();
-    let Ok(all) = h.devices() else { return vec![] };
-    all.filter(|d| {
-        if input {
-            d.default_input_config().is_ok()
-        } else {
-            d.default_output_config().is_ok()
+fn endpoints(input: bool) -> Vec<(String, String, Device)> {
+    let Ok(all) = cpal::default_host().devices() else {
+        return Vec::new();
+    };
+    let mut list = all
+        .filter_map(|d| {
+            if input {
+                d.default_input_config().ok()?;
+            } else {
+                d.default_output_config().ok()?;
+            }
+            Some((
+                d.description().ok()?.name().to_owned(),
+                d.id().ok()?.to_string(),
+                d,
+            ))
+        })
+        .collect::<Vec<_>>();
+    let mut counts = std::collections::HashMap::new();
+    for (name, _, _) in &list {
+        *counts.entry(name.clone()).or_insert(0) += 1;
+    }
+    for (name, id, _) in &mut list {
+        if counts[name] > 1 {
+            *name = qualified(name, id);
         }
-    })
-    .filter_map(|d| d.name().ok())
-    .collect()
+    }
+    list
+}
+fn qualified(name: &str, id: &str) -> String {
+    let tag = id
+        .bytes()
+        .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
+    format!("{name} · {tag:08X}")
+}
+pub fn devices(input: bool) -> Vec<String> {
+    endpoints(input)
+        .into_iter()
+        .map(|(name, _, _)| name)
+        .collect()
+}
+fn base_name(name: &str) -> &str {
+    name.rsplit_once(" · ")
+        .filter(|(_, tag)| tag.len() == 8 && tag.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map_or(name, |(n, _)| n)
 }
 pub fn native_device(name: &str) -> bool {
+    let name = base_name(name);
     let n = name.to_ascii_lowercase();
     n == "onda mic"
         || n.ends_with("(onda mic)")
@@ -80,7 +118,7 @@ pub fn native_device(name: &str) -> bool {
 pub fn resolve_output(outputs: &[String], choice: Option<&str>) -> String {
     match choice {
         None => preferred_output(outputs),
-        Some(name) if native_device(name) => outputs
+        Some(name) if native_device(name) && base_name(name) == name => outputs
             .iter()
             .find(|s| native_device(s))
             .cloned()
@@ -123,30 +161,35 @@ pub fn virtual_device(name: &str) -> bool {
 }
 #[derive(Clone)]
 struct Pipe {
+    id: Arc<std::sync::OnceLock<String>>,
+    channel: u8,
     q: Arc<ArrayQueue<f32>>,
+    buffer_ms: Arc<AtomicUsize>,
     errors: Arc<AtomicUsize>,
     failed: Arc<AtomicBool>,
 }
 impl Pipe {
     fn new() -> Self {
         Self {
+            channel: 0,
+            id: Default::default(),
             q: Arc::new(ArrayQueue::new(9600)),
+            buffer_ms: Default::default(),
             errors: Default::default(),
             failed: Default::default(),
         }
     }
     fn stream(&self, name: &str, input: bool) -> Result<Stream> {
-        let d = cpal::default_host()
-            .devices()?
-            .find(|d| {
-                d.name().is_ok_and(|s| s == name)
-                    && if input {
-                        d.default_input_config().is_ok()
-                    } else {
-                        d.default_output_config().is_ok()
-                    }
+        let (_, id, d) = endpoints(input)
+            .into_iter()
+            .find(|(label, id, _)| {
+                self.id.get().map_or_else(
+                    || label == name || qualified(label, id) == name,
+                    |known| known == id,
+                )
             })
             .context("Устройство отключено")?;
+        let _ = self.id.set(id);
         let c = if input {
             d.default_input_config()?
         } else {
@@ -172,37 +215,69 @@ impl Pipe {
         let bad = self.failed.clone();
         let err = move |_| bad.store(true, Relaxed);
         let n = c.channels as usize;
-        let rate = c.sample_rate.0 as f64;
+        let rate = c.sample_rate as f64;
         let mut pos = 0.;
         let mut prev = 0.;
         let stream = if input {
+            let mut select = crate::signal::Channel::default();
+            let mut filter = (rate != 48000.).then(|| crate::signal::Converter::new(rate, 48000.));
+            let dsp = thread::current();
             d.build_input_stream(
                 &c,
-                move |data: &[T], _| {
+                move |data: &[T], info| {
+                    let ts = info.timestamp();
+                    if let Some(duration) = ts.callback.duration_since(&ts.capture) {
+                        p.buffer_ms.store(duration.as_millis() as usize, Relaxed);
+                    }
+                    let channel = select.select(data, n, rate as usize, p.channel);
                     for f in data.chunks_exact(n) {
-                        let v = f.iter().map(|x| x.to_sample::<f32>()).sum::<f32>() / n as f32;
+                        let v = channel.map_or_else(
+                            || f.iter().map(|x| x.to_sample::<f32>()).sum::<f32>() / n as f32,
+                            |i| f[i].to_sample::<f32>(),
+                        );
+                        if let Some(c) = &mut filter {
+                            c.push(v);
+                        }
                         while pos < 1. {
-                            if p.q.push(prev + (v - prev) * pos as f32).is_err() {
+                            if p.q.push(filter.as_ref().map_or(v, |c| c.at(pos))).is_err() {
                                 p.errors.fetch_add(1, Relaxed);
                             }
                             pos += rate / 48000.
                         }
-                        prev = v;
+
                         pos -= 1.;
+                    }
+                    if p.q.len() >= 480 {
+                        dsp.unpark();
                     }
                 },
                 err,
                 None,
             )?
         } else {
+            let mut filter = (rate != 48000.).then(|| crate::signal::Converter::new(48000., rate));
+            let mut fade = 0usize;
+            let mut from = 0.;
             let mut primed = false;
             let mut next = 0.;
             d.build_output_stream(
                 &c,
-                move |data: &mut [T], _| {
-                    let count = p.q.len();
+                move |data: &mut [T], info| {
+                    let ts = info.timestamp();
+                    if let Some(duration) = ts.playback.duration_since(&ts.callback) {
+                        p.buffer_ms.store(duration.as_millis() as usize, Relaxed);
+                    }
+                    let mut count = p.q.len();
                     let target =
-                        (data.len() / n * 48000 / c.sample_rate.0 as usize + 480).clamp(960, 7200);
+                        (data.len() / n * 48000 / c.sample_rate as usize + 480).clamp(960, 7200);
+                    if count > target + 2400 {
+                        from = prev;
+                        fade = 240;
+                        for _ in 0..count - target {
+                            p.q.pop();
+                        }
+                        count = p.q.len();
+                    }
                     if !primed && count >= target {
                         primed = true;
                     }
@@ -210,12 +285,21 @@ impl Pipe {
                         * (1. + ((count as f64 - target as f64) / 500000.).clamp(-0.002, 0.002));
                     for f in data.chunks_exact_mut(n) {
                         let value = if primed {
-                            let y = prev + (next - prev) * pos as f32;
+                            let mut y = filter
+                                .as_ref()
+                                .map_or_else(|| prev + (next - prev) * pos as f32, |c| c.at(pos));
+                            if fade > 0 {
+                                y += (from - y) * fade as f32 / 240.;
+                                fade -= 1;
+                            }
                             pos += step;
                             while pos >= 1. {
                                 pos -= 1.;
                                 prev = next;
                                 if let Some(v) = p.q.pop() {
+                                    if let Some(c) = &mut filter {
+                                        c.push(v);
+                                    }
                                     next = v
                                 } else {
                                     p.errors.fetch_add(1, Relaxed);
@@ -251,24 +335,45 @@ impl Drop for Engine {
     }
 }
 impl Engine {
-    pub fn start(state: Shared, names: [String; 3]) -> Self {
+    pub fn start(state: Shared, names: [String; 3], channel: u8) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let quit = stop.clone();
         let job = thread::spawn(move || {
+            let _priority = crate::priority::raise();
+            let mut voice_worker = Worker::default();
+            let input_id = Arc::default();
             while !quit.load(Relaxed) {
-                if let Err(e) = run(&state, &names, &quit) {
+                if let Err(e) = run(
+                    &state,
+                    &names,
+                    &quit,
+                    channel,
+                    Arc::clone(&input_id),
+                    &mut voice_worker,
+                ) {
                     {
                         let mut a = state.lock().unwrap();
                         *a = State {
                             s: a.s,
-                            mute: a.mute || a.voice != Stage::Off,
+                            mute: a.mute || a.voice.preparing(),
+                            voice: if a.voice == Stage::On {
+                                Stage::On
+                            } else {
+                                Stage::Off
+                            },
+                            voice_epoch: a.voice_epoch.wrapping_add(u64::from(a.voice.preparing())),
                             fixed_mode: a.fixed_mode,
                             strict: a.strict,
                             status: format!("{e} · повтор через 3 с"),
                             ..Default::default()
                         };
                     }
+                    let mut released = false;
                     for _ in 0..30 {
+                        if !released && state.lock().unwrap().voice == Stage::Off {
+                            released = true;
+                            voice_worker = Worker::default();
+                        }
                         if quit.load(Relaxed) {
                             return;
                         }
@@ -280,7 +385,14 @@ impl Engine {
         Self(stop, Some(job))
     }
 }
-fn run(shared: &Shared, names: &[String; 3], quit: &AtomicBool) -> Result<()> {
+fn run(
+    shared: &Shared,
+    names: &[String; 3],
+    quit: &AtomicBool,
+    channel: u8,
+    id: Arc<std::sync::OnceLock<String>>,
+    voice_worker: &mut Worker,
+) -> Result<()> {
     anyhow::ensure!(
         !virtual_device(&names[0])
             && (names[1].is_empty() || virtual_device(&names[1]))
@@ -290,7 +402,11 @@ fn run(shared: &Shared, names: &[String; 3], quit: &AtomicBool) -> Result<()> {
     let initial = shared.lock().unwrap().s;
     let mut chain = LiveProcessor::new(Onda::from_settings(initial)?);
     let mut warning = String::new();
-    let input = Pipe::new();
+    let input = Pipe {
+        channel,
+        id,
+        ..Pipe::new()
+    };
     let output = Pipe::new();
     let phones = Pipe::new();
     let _mic = input.stream(&names[0], true)?;
@@ -304,7 +420,11 @@ fn run(shared: &Shared, names: &[String; 3], quit: &AtomicBool) -> Result<()> {
     let mut adaptive = crate::adaptive::Adaptive::new(initial.mode);
     let mut timing = crate::health::Timing::default();
     let mut meter = Calibration::default();
-    let mut voice_worker = Worker::default();
+    let mut overloaded = 0u8;
+    let mut silence = 0usize;
+    let mut monitor_error = false;
+    let mut fade = crate::signal::Fade::default();
+    let mut muted_blocks = 0usize;
     let mut recent = Clip::default();
     let mut samples = Clip::default();
     let mut cursor = 0;
@@ -324,18 +444,17 @@ fn run(shared: &Shared, names: &[String; 3], quit: &AtomicBool) -> Result<()> {
     }
     while !quit.load(Relaxed) {
         anyhow::ensure!(
-            ![&input, &output, &phones]
-                .iter()
-                .any(|p| p.failed.load(Relaxed))
+            ![&input, &output].iter().any(|p| p.failed.load(Relaxed))
                 && idle.elapsed().as_secs() < 2,
             "Сбой аудиопотока"
         );
         if input.q.len() < 480 {
-            thread::sleep(Duration::from_micros(500));
+            thread::park_timeout(Duration::from_millis(20));
             continue;
         }
+        let interval = idle.elapsed().as_secs_f32() * 1000.;
         idle = Instant::now();
-        let (preferred, fixed, mute, listen, play, voice, epoch, strict) = {
+        let (preferred, fixed, mute, listen, mut play, voice, epoch, strict, local) = {
             let a = shared.lock().unwrap();
             (
                 a.s,
@@ -346,16 +465,46 @@ fn run(shared: &Shared, names: &[String; 3], quit: &AtomicBool) -> Result<()> {
                 a.voice,
                 a.voice_epoch,
                 a.strict,
+                a.record > 0 || a.replay || a.calibrate > 0,
             )
         };
-        if (listen || play != 0) && monitor.is_none() {
-            monitor = Some(phones.stream(&names[2], false)?)
-        } else if !listen && play == 0 && monitor.is_some() {
+        let mut failed = phones.failed.swap(false, Relaxed);
+        if !failed && (listen || play != 0) && monitor.is_none() {
+            match phones.stream(&names[2], false) {
+                Ok(stream) => {
+                    monitor = Some(stream);
+                    monitor_error = false;
+                }
+                Err(_) => failed = true,
+            }
+        }
+        if failed {
+            monitor_error = true;
+            phones.errors.fetch_add(1, Relaxed);
+            let mut a = shared.lock().unwrap();
+            a.stop_monitor();
+            play = 0;
+        }
+        if failed || (!listen && play == 0 && monitor.is_some()) {
             monitor = None;
             while phones.q.pop().is_some() {}
         }
         let raw: Frame = std::array::from_fn(|_| input.q.pop().unwrap());
-        let mut x = raw;
+        silence = if raw.iter().all(|&v| v == 0.) {
+            silence.saturating_add(1)
+        } else {
+            0
+        };
+        let pause = mute && !listen && play == 0 && !local && !voice.preparing();
+        muted_blocks = if pause {
+            muted_blocks.saturating_add(1)
+        } else {
+            0
+        };
+        // Drain the delayed signal with zeroes, never queue muted speech for later.
+        // On wake the first new frame goes directly into the warmed pipeline.
+        let skip = !voice.preparing() && (muted_blocks > 10 || silence >= 50);
+        let mut x = if muted_blocks > 1 { [0.; 480] } else { raw };
         let mut s = preferred;
         s.mode = adaptive.target(preferred.mode, !fixed);
         let t = Instant::now();
@@ -364,32 +513,41 @@ fn run(shared: &Shared, names: &[String; 3], quit: &AtomicBool) -> Result<()> {
             s.on[1] = false;
         }
         voice_worker.strict = strict;
-        let progress = voice_worker.process(epoch, voice, &mut x);
+        let progress = if skip && voice == Stage::On {
+            Ok(voice)
+        } else {
+            voice_worker.process(epoch, voice, &mut x)
+        };
         let suppress = voice.preparing() || progress.is_err();
         if suppress {
             x.fill(0.);
         }
         let isolated = x;
-        let update = match chain.process(s, &mut x) {
-            Ok(update) => update,
-            Err(error) => {
-                let old = chain.active().settings();
-                if old == s {
-                    return Err(error);
+        let update = if skip {
+            x.fill(0.);
+            Update::Ready
+        } else {
+            match chain.process(s, &mut x) {
+                Ok(update) => update,
+                Err(error) => {
+                    let old = chain.active().settings();
+                    if old == s {
+                        return Err(error);
+                    }
+                    let mut a = shared.lock().unwrap();
+                    if old.delay_ms() == 0 && a.s == preferred {
+                        // A failed re-enable must not start a new load every 10 ms.
+                        a.s.on[1] = false;
+                    } else if fixed && a.s == preferred {
+                        a.s.mode = old.mode;
+                    } else {
+                        adaptive.failed(old.mode);
+                    }
+                    drop(a);
+                    warning = format!("Сохранён прежний режим · {error}");
+                    x = isolated;
+                    chain.process(old, &mut x)?
                 }
-                let mut a = shared.lock().unwrap();
-                if old.delay_ms() == 0 && a.s == preferred {
-                    // A failed re-enable must not start a new load every 10 ms.
-                    a.s.on[1] = false;
-                } else if fixed && a.s == preferred {
-                    a.s.mode = old.mode;
-                } else {
-                    adaptive.failed(old.mode);
-                }
-                drop(a);
-                warning = format!("Сохранён прежний режим · {error}");
-                x = isolated;
-                chain.process(old, &mut x)?
             }
         };
         let mode = chain.active().settings().mode;
@@ -397,15 +555,34 @@ fn run(shared: &Shared, names: &[String; 3], quit: &AtomicBool) -> Result<()> {
             warning.clear();
         }
         let ms = t.elapsed().as_secs_f32() * 1000.;
-        if update == Update::Ready && !fixed && !s.bypass && s.on[1] {
+        if !skip && update == Update::Ready && !fixed && !s.bypass && s.on[1] {
             adaptive.observe(ms);
+        }
+        overloaded = if voice != Stage::On {
+            0
+        } else if ms >= 8. {
+            overloaded.saturating_add(1)
+        } else {
+            overloaded.saturating_sub(1)
+        };
+        if overloaded >= 10 && strict {
+            voice_worker.disable_check();
+            let mut a = shared.lock().unwrap();
+            if a.voice_epoch == epoch {
+                a.strict = false;
+                a.voice_error =
+                    "Высокая нагрузка. Строгая проверка отключена, изоляция работает.".into();
+            }
+            overloaded = 0;
         }
         if suppress {
             x.fill(0.);
         }
         if _cable.is_some() {
-            for v in x {
-                if output.q.force_push(if mute { 0. } else { v }).is_some() {
+            let mut send = x;
+            fade.apply(&mut send, mute);
+            for v in send {
+                if output.q.force_push(v).is_some() {
                     output.errors.fetch_add(1, Relaxed);
                 }
             }
@@ -431,7 +608,7 @@ fn run(shared: &Shared, names: &[String; 3], quit: &AtomicBool) -> Result<()> {
                 }
             }
         }
-        let health = timing.push(
+        let mut health = timing.push(
             ms,
             mode,
             [
@@ -472,6 +649,9 @@ fn run(shared: &Shared, names: &[String; 3], quit: &AtomicBool) -> Result<()> {
             a.report = meter.push(a.calibrate, &raw);
             a.calibrate -= 1;
         }
+        health.queue_ms = ((input.q.len() + output.q.len()) / 48) as u32;
+        health.buffer_ms = (input.buffer_ms.load(Relaxed) + output.buffer_ms.load(Relaxed)) as u32;
+        health.interval_ms = interval;
         a.health = health;
         a.drops = health.errors.iter().sum();
         a.meters = [
@@ -480,7 +660,13 @@ fn run(shared: &Shared, names: &[String; 3], quit: &AtomicBool) -> Result<()> {
             ms,
             chain.active().reduction_db(),
         ];
-        let msg = if a.voice.preparing() {
+        let msg = if monitor_error {
+            "Наушники отключены. Выберите их заново для мониторинга."
+        } else if silence >= 250 {
+            "Нет сигнала. Проверьте доступ к микрофону и кнопку Mute гарнитуры."
+        } else if overloaded >= 10 {
+            "Перегрузка процессора. Изоляция голоса остаётся включённой."
+        } else if a.voice.preparing() {
             "Запись без передачи"
         } else if a.voice == Stage::On && _cable.is_some() {
             "В эфире · мой голос"
@@ -672,4 +858,35 @@ fn replay_is_opt_in_and_clears_on_disable() {
     a.toggle_replay();
     assert_eq!(tick(&mut a), (0, 1000));
     assert!(a.ready);
+}
+
+#[test]
+fn failed_monitor_keeps_voice_and_cable_active() {
+    let mut a = State {
+        voice: Stage::On,
+        voice_epoch: 12,
+        strict: true,
+        monitor: true,
+        play: 2,
+        running: Some(Mode::Balanced),
+        ..Default::default()
+    };
+    a.stop_monitor();
+    assert!(!a.monitor && !a.mute && a.play == 0 && a.strict);
+    assert_eq!(a.voice, Stage::On);
+    assert_eq!(a.voice_epoch, 12);
+    assert_eq!(a.running, Some(Mode::Balanced));
+}
+
+#[test]
+fn stable_device_labels_preserve_routing() {
+    let first = qualified("Onda Mic", "id-a");
+    let second = qualified("Onda Mic", "id-b");
+    assert_eq!(
+        resolve_output(&[first, second.clone()], Some(&second)),
+        second
+    );
+    assert_ne!(qualified("USB", "id-a"), qualified("USB", "id-b"));
+    assert!(native_device(&qualified("Onda Mic", "id-a")));
+    assert!(!virtual_device(&qualified("USB", "id-b")));
 }

@@ -44,7 +44,7 @@ impl Calibration {
         })
     }
 }
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Report {
     pub noise: f32,
     pub speech: f32,

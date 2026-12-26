@@ -30,6 +30,7 @@ use winit::{
 pub enum Request {
     Hello,
     Poll,
+    Channel(u8),
     Start([String; 3]),
     Stop,
     Mute,
@@ -51,14 +52,19 @@ pub enum Request {
     Devices([String; 3], Option<String>),
     Automatic,
     AddRule(crate::rules::Rule),
-    RuleEdit(usize, bool),
+    RuleEdit(usize, i32),
+    UndoLibrary,
     Bind(Option<String>),
     Profiles(std::collections::BTreeMap<String, Settings>),
 }
 #[derive(Serialize, Deserialize, Default)]
 pub struct Reply {
-    pub state: State,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub levels: Option<[f32; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<State>,
     pub active: bool,
+    pub undo_label: String,
     pub config: Option<Config>,
     pub rule: String,
     pub pid: u32,
@@ -84,34 +90,77 @@ pub fn request(cmd: Request) -> Result<Reply> {
 struct Controller {
     config: Config,
     saved: Config,
+    undo: Option<(&'static str, Config)>,
+    readonly: bool,
+    last_view: Option<(State, String, bool)>,
     automation: crate::rules::Automation,
     state: Shared,
     engine: Option<Engine>,
     raise: bool,
 }
-impl Controller {
-    fn load() -> Self {
-        let mut config: Config = fs::read_to_string(path())
-            .ok()
-            .and_then(|v| toml::from_str(&v).ok())
-            .unwrap_or_default();
-        if config.current.validate().is_err() {
-            config.current = Settings::default()
+fn read_config(file: &std::path::Path) -> Result<(Config, Option<String>)> {
+    let bytes = match fs::read(file) {
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(e) => return Err(e.into()),
+    };
+    let parsed = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|text| toml::from_str::<Config>(text).ok());
+    if let Some(mut config) = parsed {
+        if config.channel <= 3
+            && config.current.validate().is_ok()
+            && config.profiles.values().all(|s| s.validate().is_ok())
+        {
+            config
+                .bindings
+                .retain(|_, name| config.profiles.contains_key(name));
+            return Ok((config, None));
         }
-        config.profiles.retain(|_, s| s.validate().is_ok());
-        config
-            .bindings
-            .retain(|_, name| config.profiles.contains_key(name));
+    }
+    for i in 0u64.. {
+        let suffix = if i == 0 {
+            "bad.toml".into()
+        } else {
+            format!("bad.{i}.toml")
+        };
+        let backup = file.with_extension(suffix);
+        if !backup.try_exists()? {
+            fs::rename(file, &backup)?;
+            let name = backup.file_name().unwrap_or_default().to_string_lossy();
+            let warning=format!("Настройки повреждены. Оригинал сохранён в {name}. Загружены стандартные настройки.");
+            return Ok((Config::default(), Some(warning)));
+        }
+    }
+    unreachable!()
+}
+
+impl Controller {
+    fn load() -> (Self, Option<String>) {
+        let (config, warning, readonly) = match read_config(&path()) {
+            Ok((c, w)) => (c, w, false),
+            Err(e) => (
+                Config::default(),
+                Some(format!(
+                    "Ошибка чтения настроек. Сохранение отключено до перезапуска. {e}"
+                )),
+                true,
+            ),
+        };
         let control = Self {
+            readonly,
             saved: config.clone(),
             config,
             ..Default::default()
         };
         control.state.lock().unwrap().s = control.config.current;
         control.state.lock().unwrap().fixed_mode = control.config.fixed_mode;
-        control
+        (control, warning)
     }
     fn save(&mut self) -> Result<()> {
+        if self.readonly {
+            return Ok(());
+        }
         self.config.current = self
             .automation
             .baseline
@@ -147,13 +196,24 @@ impl Controller {
         use Request::*;
         match cmd {
             Poll | Hello => {}
+            Channel(channel) => {
+                ensure!(
+                    self.engine.is_none() && channel <= 3,
+                    "Канал можно менять только после остановки"
+                );
+                self.config.channel = channel;
+            }
             Start(names) => {
                 ensure!(
                     self.engine.is_none() && !names[0].is_empty(),
                     "Выберите микрофон"
                 );
                 self.select_devices(names.clone());
-                self.engine = Some(Engine::start(self.state.clone(), names));
+                self.engine = Some(Engine::start(
+                    self.state.clone(),
+                    names,
+                    self.config.channel,
+                ));
             }
             Stop => {
                 self.engine = None;
@@ -174,22 +234,39 @@ impl Controller {
             Automatic => {
                 self.config.automatic = !self.config.automatic;
             }
+            UndoLibrary => {
+                let (_, previous) = self.undo.take().context("Нет изменений для отмены")?;
+                self.config.rules = previous.rules;
+                self.config.bindings = previous.bindings;
+                self.config.profiles = previous.profiles;
+            }
             AddRule(rule) => {
                 let key = crate::rules::key(&rule.app);
                 ensure!(
                     !key.is_empty() && self.config.profiles.contains_key(&rule.profile),
                     "Выберите программу и профиль"
                 );
+                self.undo = Some(("Правила обновлены", self.config.clone()));
                 self.config
                     .rules
                     .retain(|r| crate::rules::key(&r.app) != key);
                 self.config.rules.insert(0, rule);
             }
-            RuleEdit(i, raise) => {
+            RuleEdit(i, direction) => {
                 ensure!(i < self.config.rules.len(), "Выберите правило");
-                let rule = self.config.rules.remove(i);
-                if raise {
-                    self.config.rules.insert(0, rule);
+                if direction == 0 {
+                    self.undo = Some(("Правило удалено", self.config.clone()));
+                    self.config.rules.remove(i);
+                } else {
+                    let j = i
+                        .checked_add_signed(direction as isize)
+                        .context("Нельзя переместить правило выше")?;
+                    ensure!(
+                        matches!(direction, -1 | 1) && j < self.config.rules.len(),
+                        "Нельзя переместить правило ниже"
+                    );
+                    self.undo = Some(("Приоритет изменён", self.config.clone()));
+                    self.config.rules.swap(i, j);
                 }
             }
             Bind(profile) => {
@@ -206,8 +283,10 @@ impl Controller {
                     } else {
                         self.state.lock().unwrap().s = *settings;
                     }
+                    self.undo = None;
                     self.config.bindings.insert(mic, name);
                 } else {
+                    self.undo = None;
                     self.config.bindings.remove(&mic);
                 }
             }
@@ -215,6 +294,14 @@ impl Controller {
                 for s in items.values() {
                     s.validate()?
                 }
+                let label = if items.len() < self.config.profiles.len() {
+                    "Профиль удалён"
+                } else if items.len() == self.config.profiles.len() {
+                    "Профиль заменён"
+                } else {
+                    "Профиль сохранён"
+                };
+                self.undo = Some((label, self.config.clone()));
                 self.config
                     .bindings
                     .retain(|_, name| items.contains_key(name));
@@ -332,11 +419,15 @@ impl Controller {
         Ok(())
     }
     fn handle(&mut self, cmd: Request, keys: bool) -> Reply {
+        let poll = matches!(cmd, Request::Poll);
         let send_config = matches!(
             cmd,
             Request::Hello
+                | Request::Devices(..)
+                | Request::UndoLibrary
                 | Request::Profiles(_)
                 | Request::Bind(_)
+                | Request::Channel(_)
                 | Request::Automatic
                 | Request::RuleEdit(..)
                 | Request::AddRule(_)
@@ -344,16 +435,33 @@ impl Controller {
         let error = self.apply(cmd).err().map(|e| e.to_string());
         let state = self.state.lock().unwrap().clone();
         self.config.current = self.automation.baseline.unwrap_or(state.s);
+        let rule = self
+            .automation
+            .current
+            .as_ref()
+            .map(|r| r.app.clone())
+            .unwrap_or_default();
+        let active = self.engine.is_some();
+        let mut view = state.clone();
+        view.meters = [0.; 4];
+        // Timing and queue depth are displayed once per second.
+        view.health.frames /= 100;
+        view.health.interval_ms = 0.;
+        view.health.queue_ms = 0;
+        view.health.buffer_ms = 0;
+        view.buffered /= 100;
+        view.record = view.record.div_ceil(100);
+        view.calibrate = view.calibrate.div_ceil(100);
+        let snapshot = (view, rule.clone(), active);
+        let delta = poll && self.last_view.as_ref() == Some(&snapshot);
+        self.last_view = Some(snapshot);
         Reply {
-            state,
-            active: self.engine.is_some(),
+            undo_label: self.undo.as_ref().map_or("", |x| x.0).into(),
+            levels: delta.then_some(state.meters),
+            state: (!delta).then_some(state),
+            active,
             config: send_config.then(|| self.config.clone()),
-            rule: self
-                .automation
-                .current
-                .as_ref()
-                .map(|r| r.app.clone())
-                .unwrap_or_default(),
+            rule,
             pid: std::process::id(),
             keys,
             error,
@@ -379,6 +487,8 @@ struct Host {
     tray: Option<crate::Tray>,
     keys: Option<GlobalHotKeyManager>,
     initialized: bool,
+    processes: sysinfo::System,
+    scan: Option<Instant>,
     last: Instant,
     warning: Option<String>,
 }
@@ -528,10 +638,19 @@ impl ApplicationHandler<Event> for Host {
         if self.last.elapsed() >= Duration::from_secs(1) {
             self.last = Instant::now();
             let c = &mut self.control;
-            if c.automation.current.is_some() || (c.config.automatic && !c.config.rules.is_empty())
+            let enabled = c.config.automatic && !c.config.rules.is_empty();
+            if !enabled {
+                self.scan = None;
+            }
+            if (!enabled && c.automation.current.is_some())
+                || (enabled
+                    && self
+                        .scan
+                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(3)))
             {
                 let running = if c.config.automatic && !c.config.rules.is_empty() {
-                    crate::rules::processes()
+                    self.scan = Some(Instant::now());
+                    crate::rules::processes(&mut self.processes)
                 } else {
                     Default::default()
                 };
@@ -581,15 +700,18 @@ pub fn run() -> Result<()> {
         builder.with_activation_policy(ActivationPolicy::Accessory);
     }
     let events = builder.build()?;
+    let (control, warning) = Controller::load();
     let mut host = Host {
-        control: Controller::load(),
+        control,
+        processes: sysinfo::System::new(),
+        scan: None,
         proxy: events.create_proxy(),
         child: None,
         tray: None,
         keys: None,
         initialized: false,
         last: Instant::now(),
-        warning: None,
+        warning,
     };
     events.run_app(&mut host)?;
     Ok(())
@@ -607,7 +729,7 @@ fn reconnect_and_stop() {
     }
     let wire = serde_json::to_string(&c.handle(Request::Hello, true)).unwrap();
     let reply: Reply = serde_json::from_str(&wire).unwrap();
-    assert!(reply.state.mute && !reply.active);
+    assert!(reply.state.unwrap().mute && !reply.active);
     assert_eq!(reply.config.unwrap().current.input, 4.);
     for cmd in [
         Request::Freeze,
@@ -661,7 +783,7 @@ fn rules_survive_reconnect_but_temporary_profile_does_not_replace_baseline() {
         &mut c.state.lock().unwrap().s,
     );
     let reply = c.handle(Request::Hello, false);
-    assert!(reply.state.s == profile);
+    assert!(reply.state.unwrap().s == profile);
     let saved = toml::to_string(&reply.config.unwrap()).unwrap();
     let cfg: Config = toml::from_str(&saved).unwrap();
     assert!(cfg.current == before && cfg.automatic && cfg.rules.len() == 1);
@@ -692,4 +814,80 @@ fn explicit_local_test_survives_relaunch_and_device_refresh() {
         crate::audio::resolve_output(&outputs, restored.output_choice.as_deref()),
         outputs[0]
     );
+}
+
+#[test]
+fn broken_settings_are_never_overwritten() {
+    let dir = std::env::temp_dir().join(format!("onda-bad-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("settings.toml");
+    assert!(read_config(&file).unwrap().1.is_none());
+    for bytes in [b"bad = [".as_slice(), &[255]] {
+        fs::write(&file, bytes).unwrap();
+        assert!(read_config(&file).unwrap().1.is_some());
+        assert!(!file.exists());
+    }
+    assert_eq!(fs::read(dir.join("settings.bad.toml")).unwrap(), b"bad = [");
+    assert_eq!(fs::read(dir.join("settings.bad.1.toml")).unwrap(), [255]);
+    assert!(read_config(&dir).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn polls_send_levels_until_a_control_changes() {
+    let mut c = Controller::default();
+    assert!(c.handle(Request::Hello, false).state.is_some());
+    c.state.lock().unwrap().meters = [0.1; 4];
+    let reply = c.handle(Request::Poll, false);
+    assert!(reply.state.is_none());
+    assert_eq!(reply.levels, Some([0.1; 4]));
+    c.state.lock().unwrap().mute = true;
+    assert!(c.handle(Request::Poll, false).state.unwrap().mute);
+}
+
+#[test]
+fn undo_deletion_keeps_rules_bindings_and_subsequent_audio_edits() {
+    use Request::*;
+    let mut c = Controller::default();
+    c.config.names[0] = "USB".into();
+    c.apply(Profiles([("A".into(), onda_core::preset(1))].into()))
+        .unwrap();
+    c.apply(Bind(Some("A".into()))).unwrap();
+    for app in ["first", "second"] {
+        c.apply(AddRule(crate::rules::Rule {
+            app: app.into(),
+            profile: "A".into(),
+        }))
+        .unwrap();
+    }
+    assert!(c.apply(RuleEdit(0, -1)).is_err());
+    c.apply(RuleEdit(0, 1)).unwrap();
+    assert_eq!(c.config.rules[0].app, "first");
+    c.apply(RuleEdit(0, 0)).unwrap();
+    assert_eq!(c.config.rules.len(), 1);
+    c.apply(UndoLibrary).unwrap();
+    assert_eq!(c.config.rules[0].app, "first");
+    let previous = c.config.clone();
+    c.apply(Profiles(Default::default())).unwrap();
+    assert!(c.config.rules.is_empty() && c.config.bindings.is_empty());
+    c.apply(Edit(1, -8.)).unwrap();
+    c.apply(UndoLibrary).unwrap();
+    assert!(
+        c.config.profiles == previous.profiles
+            && c.config.rules == previous.rules
+            && c.config.bindings == previous.bindings
+    );
+    assert_eq!(c.state.lock().unwrap().s.output, -8.);
+    assert!(c.apply(UndoLibrary).is_err());
+}
+
+#[test]
+fn denied_device_selection_returns_the_authoritative_value() {
+    let mut c = Controller::default();
+    c.apply(Request::Channel(2)).unwrap();
+    let result = c.handle(Request::Channel(5), false);
+    assert!(result.error.is_some());
+    assert_eq!(result.config.unwrap().channel, 2);
+    let result = c.handle(Request::Monitor, false);
+    assert!(result.error.is_some() && !result.state.unwrap().monitor);
 }

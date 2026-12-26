@@ -21,7 +21,7 @@ pub struct Settings {
     #[serde(default = "room_defaults")]
     pub room: [f32; 2],
 }
-pub const NAMES: [&str; 5] = ["Natural", "Gaming", "Studio", "Podcast", "Noisy Room"];
+pub const NAMES: [&str; 5] = ["Natural", "Gaming", "Stream", "Podcast", "Noisy Room"];
 fn room_defaults() -> [f32; 2] {
     [8., 600.]
 }
@@ -110,7 +110,51 @@ impl Filter {
         }
     }
 }
+// One millisecond of lookahead. Ramp towards each upcoming peak, then
+// release over about 60 ms. Carry both samples and gain across 10 ms frames.
+struct Limiter {
+    delay: [f32; 48],
+    gain: f32,
+}
+impl Default for Limiter {
+    fn default() -> Self {
+        Self {
+            delay: [0.; 48],
+            gain: 1.,
+        }
+    }
+}
+impl Limiter {
+    fn process(&mut self, frame: &mut Frame, cap: f32) {
+        let mut samples = [0.; 528];
+        samples[..48].copy_from_slice(&self.delay);
+        samples[48..].copy_from_slice(frame);
+        self.delay.copy_from_slice(&frame[432..]);
+        if peak(&samples) <= cap {
+            for (v, sample) in frame.iter_mut().zip(samples) {
+                self.gain += (1. - self.gain) / 2880.;
+                *v = sample * self.gain;
+            }
+            return;
+        }
+        for (i, v) in frame.iter_mut().enumerate() {
+            let mut gain = self.gain + (1. - self.gain) / 2880.;
+            for (j, &sample) in samples[i..=i + 48].iter().enumerate() {
+                if sample.abs() > cap {
+                    let ceiling = cap / sample.abs();
+                    let step = (ceiling - self.gain) / (j + 1) as f32;
+                    gain = gain.min(self.gain + step);
+                }
+            }
+            self.gain = gain;
+            *v = (samples[i] * gain).clamp(-cap, cap);
+        }
+    }
+}
 pub struct Chain {
+    pub(crate) live: bool,
+    limiter: Limiter,
+    de_low: f32,
     pub(crate) model: Option<Model>,
     history: [Frame; 5],
     filters: [Filter; 8],
@@ -125,8 +169,11 @@ impl Chain {
     }
     pub fn load(mode: Option<Mode>, dir: &std::path::Path) -> anyhow::Result<Self> {
         Ok(Self {
+            live: false,
             model: mode.map(|m| Model::load(m, dir)).transpose()?,
             history: [[0.; 480]; 5],
+            limiter: Limiter::default(),
+            de_low: 0.,
             filters: [Filter::default(); 8],
             gain: [1.; 4],
             room: Default::default(),
@@ -147,6 +194,7 @@ impl Chain {
             self.room = Default::default();
         }
         if s.bypass {
+            self.limiter = Limiter::default();
             return Ok(());
         }
         let gain = amp(s.input);
@@ -161,7 +209,7 @@ impl Chain {
             self.model
                 .as_mut()
                 .ok_or_else(|| anyhow::anyhow!("Noise processor is unloaded"))?
-                .run(&self.history, x, s.mix / 100.)?
+                .run(&self.history, x, s.mix / 100., self.live)?
         }
         self.history.rotate_left(1);
         self.history[4] = raw;
@@ -194,26 +242,42 @@ impl Chain {
             let mut hi = *x;
             self.filters[7].apply(&mut hi, [s.de[0], 0., 0.707], true);
             let d = ((db(rms(&hi)) - db(rms(x)) + 14.) / 14.).clamp(0., 1.) * s.de[1];
-            self.smooth(x, 2, -d, if d > 1. { 1. } else { 65. })
+            // Complementary first-order split preserves the original at unity.
+            let k = 1. - (-std::f32::consts::TAU * s.de[0] / 48000.).exp();
+            for (v, h) in x.iter().zip(&mut hi) {
+                self.de_low += k * (*v - self.de_low);
+                *h = *v - self.de_low;
+            }
+            let original = hi;
+            self.smooth(&mut hi, 2, -d, if d > 1. { 1. } else { 65. });
+            for i in 0..480 {
+                x[i] += hi[i] - original[i];
+            }
+        } else {
+            self.de_low = 0.;
         }
         if s.on[6] {
             let level = db(rms(x));
             let [target, max] = s.agc;
-            self.smooth(
-                x,
-                3,
-                if level < -48. {
-                    0.
-                } else {
-                    (target - level).clamp(-15., max)
-                },
-                500.,
-            )
+            if level >= -48. {
+                self.smooth(x, 3, (target - level).clamp(-15., max), 500.);
+            } else {
+                for v in x.iter_mut() {
+                    *v *= self.gain[3];
+                }
+            }
         }
         let level = amp(s.output);
-        let cap = if s.on[7] { amp(s.limit) } else { 1. };
-        for v in x {
-            *v = (*v * level).clamp(-cap, cap)
+        for v in x.iter_mut() {
+            *v *= level;
+        }
+        if s.on[7] {
+            self.limiter.process(x, amp(s.limit));
+        } else {
+            self.limiter = Limiter::default();
+            for v in x {
+                *v = v.clamp(-1., 1.);
+            }
         }
         Ok(())
     }
@@ -266,4 +330,58 @@ fn dry_mix_aligned() {
             );
         }
     }
+}
+
+#[test]
+fn limiter_anticipates_next_block() {
+    let mut limiter = Limiter::default();
+    let mut a = [0.25; 480];
+    a[470] = 2.;
+    limiter.process(&mut a, 0.5);
+    assert_eq!(&a[..48], &[0.; 48]);
+    assert!(a[479] < a[471] && a[471] < a[470] && a[470] < a[469]);
+    let mut b = [0.25; 480];
+    limiter.process(&mut b, 0.5);
+    assert!(b[38] <= 0.5 && b[38] > 0.49 && b[39] < 0.07);
+}
+#[test]
+fn agc_holds_between_words() {
+    let mut s = Settings {
+        on: [false; 8],
+        ..Default::default()
+    };
+    s.on[6] = true;
+    let mut c = Chain::load(None, std::path::Path::new(".")).unwrap();
+    c.process(&s, &mut [0.02; 480]).unwrap();
+    let before = c.gain[3];
+    assert!(before > 1.);
+    for _ in 0..100 {
+        c.process(&s, &mut [0.; 480]).unwrap();
+    }
+    assert_eq!(before, c.gain[3]);
+}
+
+#[test]
+fn deesser_preserves_bass_during_sibilants() {
+    let mut s = Settings {
+        on: [false; 8],
+        de: [6500., 10.],
+        ..Default::default()
+    };
+    s.on[5] = true;
+    let mut chain = Chain::load(None, std::path::Path::new(".")).unwrap();
+    let tone = |i: usize, hz: f32| (std::f32::consts::TAU * hz * i as f32 / 48000.).sin();
+    let mut x = [0.; 480];
+    for _ in 0..10 {
+        x = std::array::from_fn(|i| 0.2 * (tone(i, 200.) + tone(i, 11000.)));
+        chain.process(&s, &mut x).unwrap();
+    }
+    let level = |hz| {
+        x.iter()
+            .enumerate()
+            .map(|(i, &v)| v * tone(i, hz))
+            .sum::<f32>()
+            / 240.
+    };
+    assert!(level(200.) > 0.195 && level(11000.) < 0.15);
 }

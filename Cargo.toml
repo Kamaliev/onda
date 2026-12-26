@@ -3,15 +3,19 @@ members=["crates/core"]
 default-members=[".","crates/core"]
 [package]
 name="onda"
-version="0.1.4"
+version="0.1.5"
 edition="2021"
 [dependencies]
 anyhow="1"
 slint={version="=1.19.1",default-features=false,features=["std","backend-winit","renderer-software","compat-1-2"]}
-cpal="0.15"
+cpal="=0.17.3"
 crossbeam-queue="0.3"
 serde={version="1",features=["derive"]}
 serde_json="1"
+semver="1"
+sha2="0.10"
+tempfile="3"
+ureq={version="3",default-features=false,features=["native-tls"]}
 winit={version="0.30",default-features=false,features=["rwh_06"]}
 toml="0.8"
 dirs="6"
@@ -23,4 +27,8 @@ hound="3"
 onda-core={path="crates/core"}
 
 [build-dependencies]
+winresource={version="0.1.34",default-features=false}
 slint-build="=1.19.1"
+
+[profile.release]
+strip = "symbols"

@@ -1,8 +1,11 @@
 use onda_core::Mode;
 use serde::{Deserialize, Serialize};
 
-#[derive(Default, Clone, Copy, Serialize, Deserialize)]
+#[derive(Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Health {
+    pub queue_ms: u32,
+    pub buffer_ms: u32,
+    pub interval_ms: f32,
     pub frames: u64,
     pub late: u64,
     pub p95: f32,
@@ -21,7 +24,7 @@ impl Health {
     }
     pub fn report(&self) -> String {
         let [input, cable, phones] = self.errors;
-        format!("Onda {}\nБлоков по 10 мс — {}\nДольше 10 мс — {}\nDSP за последние 10 секунд, обновление раз в секунду\np95 — {:.2} мс\np99 — {:.2} мс\nОшибки входа — {input}\nОшибки передачи — {cable}\nОшибки наушников — {phones}\nПоследние режимы — {}\n",env!("CARGO_PKG_VERSION"),self.frames,self.late,self.p95,self.p99,self.history())
+        format!("Onda {}\nБлоков по 10 мс — {}\nДольше 10 мс — {}\nИнтервал блоков — {:.2} мс\nОчереди — {} мс, буферы устройств — {} мс\nDSP за последние 10 секунд, обновление раз в секунду\np95 — {:.2} мс\np99 — {:.2} мс\nОшибки входа — {input}\nОшибки передачи — {cable}\nОшибки наушников — {phones}\nПоследние режимы — {}\n",env!("CARGO_PKG_VERSION"),self.frames,self.late,self.interval_ms,self.queue_ms,self.buffer_ms,self.p95,self.p99,self.history())
     }
     pub fn export(&self) -> anyhow::Result<std::path::PathBuf> {
         use std::{
