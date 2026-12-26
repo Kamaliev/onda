@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot/.."
+& "$PSScriptRoot/prepare-windows.ps1"
 cargo build --locked --release
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $dir = "target/release/Onda-win64"

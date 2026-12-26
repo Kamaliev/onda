@@ -17,6 +17,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare ort-sys DLL destinations before tests
+        if: runner.os == 'Windows'
+        run: ./scripts/prepare-windows.ps1
       - run: cargo test --locked --release
       - run: cargo test --locked --release -p rustcuster-core --example owner_lab
       - name: Check Windows audio queue
