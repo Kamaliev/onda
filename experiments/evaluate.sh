@@ -2,7 +2,7 @@
 set -eu
 dir=${1:?Provide a directory of voice samples}
 shift
-cargo build --release --locked -p rustcuster-core --example owner_lab
+cargo build --release --locked -p onda-core --example owner_lab
 header=1
 for owner in Samantha Daniel Fred Kathy Milena; do
     for other in Samantha Daniel Fred Kathy Milena; do

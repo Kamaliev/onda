@@ -26,8 +26,8 @@ SI-SDR показывает близость результата к чисто�
 Из корня проекта передайте эталон владельца, другую его фразу и отдельную дорожку незнакомого голоса. Нужны три разных WAV PCM16, моно, 16 кГц. Используются первые 30 секунд каждого файла. Программа не записывает звук, параметры образца освобождаются при завершении процесса.
 
 ```sh
-cargo run --release --locked -p rustcuster-core --example owner_lab -- owner-ref.wav owner.wav other.wav
-cargo test --release --locked -p rustcuster-core --example owner_lab
+cargo run --release --locked -p onda-core --example owner_lab -- owner-ref.wav owner.wav other.wav
+cargo test --release --locked -p onda-core --example owner_lab
 ```
 
 Эталон нужен только для настройки. Программа нормирует тестовые дорожки, смешивает их до конца более короткой и сравнивает результат с чистой речью владельца. Отдельно пропускает через фильтр каждую дорожку в одиночку со сбросом состояния. Для каждого режима выводится строка CSV.
@@ -64,7 +64,7 @@ sh experiments/evaluate.sh "$voices" > target/voice-results.csv
 Модель 10M INT8 поставляется в models/voice. Для проверки эквивалентности требуется Python-окружение и кэш 10M из [сравнения моделей](levels.md). Пример voice_compare читает два файла float32 little-endian при 16 кГц, записывает выровненный результат. Скрипт создаёт эти файлы во временной папке и удаляет их после проверки.
 
 ```sh
-cargo build --release --locked -p rustcuster-core --example voice_compare
+cargo build --release --locked -p onda-core --example voice_compare
 voices=$(sh experiments/fixtures.sh)
 target/isolator/env/bin/python experiments/native_compare.py "$voices"
 ```
@@ -97,7 +97,7 @@ target/release/Onda.app/Contents/MacOS/Onda --check-voice reference48.wav mixed4
 
 ```sh
 voices=$(sh experiments/fixtures.sh)
-cargo run --release --locked -p rustcuster-core --example verify_lab -- "$voices"
+cargo run --release --locked -p onda-core --example verify_lab -- "$voices"
 ```
 
 Для проверки фоновой модели в реальном времени на файлах 48 кГц используйте ту же пару файлов, что и для базового запуска выше.

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Local macOS synthetic speech for repeatable lab measurements.
 set -eu
-dest=$(mktemp -d "${TMPDIR:-/tmp}/rustcuster-voices.XXXXXX")
+dest=$(mktemp -d "${TMPDIR:-/tmp}/onda-voices.XXXXXX")
 speak() {
     say -v "$1" -o "$dest/$2.aiff" "$3"
     afconvert -f WAVE -d LEI16@16000 -c 1 "$dest/$2.aiff" "$dest/$2.wav"

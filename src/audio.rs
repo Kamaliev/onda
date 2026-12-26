@@ -3,7 +3,7 @@ use crate::isolation::{Stage, Worker};
 use anyhow::{Context, Result};
 use cpal::{traits::*, Device, SampleFormat, Stream};
 use crossbeam_queue::ArrayQueue;
-use rustcuster_core::*;
+use onda_core::*;
 use std::{
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
@@ -75,9 +75,7 @@ pub fn native_device(name: &str) -> bool {
         || n.ends_with("(onda send)")
         || n == "onda audio"
         || n.ends_with("(onda audio)")
-        || n.contains("rustcuster microphone")
-        || n.contains("rustcuster send")
-        || n.contains("rustcuster audio")
+        || crate::legacy::device(name)
 }
 pub fn resolve_output(outputs: &[String], choice: Option<&str>) -> String {
     match choice {
@@ -96,7 +94,7 @@ pub fn resolve_output(outputs: &[String], choice: Option<&str>) -> String {
 }
 #[test]
 fn output_appears_after_setup_and_respects_test_mode() {
-    let native = "RustCuster Microphone";
+    let native = "Onda Mic";
     let cable = "BlackHole 2ch";
     let both = [cable.into(), native.into()];
     assert_eq!(resolve_output(&[], None), "");
@@ -290,7 +288,7 @@ fn run(shared: &Shared, names: &[String; 3], quit: &AtomicBool) -> Result<()> {
         "Проверьте выбор устройств"
     );
     let initial = shared.lock().unwrap().s;
-    let mut chain = LiveProcessor::new(RustCuster::from_settings(initial)?);
+    let mut chain = LiveProcessor::new(Onda::from_settings(initial)?);
     let mut warning = String::new();
     let input = Pipe::new();
     let output = Pipe::new();
@@ -505,21 +503,19 @@ fn run(shared: &Shared, names: &[String; 3], quit: &AtomicBool) -> Result<()> {
 #[test]
 fn route_our_driver_before_external_cables() {
     assert_eq!(
-        resolve_output(&["Onda Mic".into()], Some("RustCuster Microphone")),
+        resolve_output(&["Onda Mic".into()], Some(crate::legacy::MIC)),
         "Onda Mic"
     );
     assert_eq!(
-        resolve_output(&["RustCuster Microphone".into()], Some("Onda Mic")),
-        "RustCuster Microphone"
+        resolve_output(&[crate::legacy::MIC.into()], Some("Onda Mic")),
+        crate::legacy::MIC
     );
     assert!(!native_device("Honda Mic"));
     for name in [
         "Onda Mic",
         "Динамики (Onda Send)",
         "Speakers (Onda Audio)",
-        "RustCuster Microphone",
-        "Speakers (RustCuster Audio)",
-        "Динамики (RustCuster Send)",
+        crate::legacy::MIC,
     ] {
         assert_eq!(preferred_output(&["VB-Cable".into(), name.into()]), name);
         assert!(virtual_device(name));

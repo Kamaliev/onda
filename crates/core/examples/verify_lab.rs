@@ -1,6 +1,6 @@
 //! Evaluate the verification gain with a simulated one-hop response time.
 use anyhow::Result;
-use rustcuster_core::{
+use onda_core::{
     verifier::{MatchWindow, SpeakerVerifier},
     voice::{VoiceBlock, VoiceIsolator},
 };
@@ -15,7 +15,7 @@ fn load(path: &Path, name: &str) -> Result<Vec<f32>> {
         .samples::<i16>()
         .map(|v| v.map(f32::from))
         .collect::<Result<Vec<_>, _>>()?;
-    let scale = 0.05 / rustcuster_core::rms(&x);
+    let scale = 0.05 / onda_core::rms(&x);
     for v in &mut x {
         *v *= scale;
     }
@@ -71,9 +71,7 @@ fn main() -> Result<()> {
                 let db = |y: &[f32], start: usize| {
                     let y = &y[160 + start..160 + n];
                     if !mixed {
-                        return rustcuster_core::db(
-                            rustcuster_core::rms(y) / rustcuster_core::rms(&x[start..n]),
-                        );
+                        return onda_core::db(onda_core::rms(y) / onda_core::rms(&x[start..n]));
                     }
                     let clean = &owner[start..n];
                     let dot =

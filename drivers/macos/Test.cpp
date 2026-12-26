@@ -24,7 +24,7 @@ int main(int argc, char** argv) {
     assert(argc==2);
     auto handle=dlopen(argv[1],RTLD_NOW);
     assert(handle);
-    auto factory=reinterpret_cast<CFPlugInFactoryFunction>(dlsym(handle,"RustCusterFactory"));
+    auto factory=reinterpret_cast<CFPlugInFactoryFunction>(dlsym(handle,"OndaFactory"));
     assert(factory && !factory(nullptr,nullptr));
     auto driver=static_cast<AudioServerPlugInDriverRef>(factory(nullptr,kAudioServerPlugInTypeUUID));
     assert(driver && *driver);

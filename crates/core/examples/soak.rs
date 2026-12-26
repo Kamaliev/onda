@@ -1,5 +1,5 @@
 //! Accelerated synthetic stream, independent of OS device permissions.
-use rustcuster_core::{Frame, Mode, RustCuster, Settings};
+use onda_core::{Frame, Mode, Onda, Settings};
 use std::time::Instant;
 
 fn main() -> anyhow::Result<()> {
@@ -18,7 +18,7 @@ fn main() -> anyhow::Result<()> {
     };
     s.on[1] = name != "disabled";
     s.bypass = name == "bypass";
-    let mut model = RustCuster::from_settings(s)?;
+    let mut model = Onda::from_settings(s)?;
     let input: Frame = std::array::from_fn(|i| 0.09 * (i as f32 * 0.063).sin());
     let mut worst = 0f32;
     let mut late = 0;

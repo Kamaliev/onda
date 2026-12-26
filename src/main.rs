@@ -5,6 +5,7 @@ mod benchmark;
 mod clip;
 mod health;
 mod isolation;
+mod legacy;
 mod rules;
 mod speaker;
 mod tone;
@@ -16,7 +17,7 @@ use std::{cell::RefCell, rc::Rc};
 slint::include_modules!();
 mod host;
 use host::{request, Request};
-use rustcuster_core::*;
+use onda_core::*;
 use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
@@ -46,7 +47,7 @@ struct Config {
 fn path() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_default()
-        .join("RustCuster/settings.toml")
+        .join("Onda/settings.toml")
 }
 struct Tray {
     icon: TrayIcon,
@@ -107,7 +108,7 @@ impl Tray {
         let route = if cfg.names[1].is_empty() {
             "Без передачи"
         } else {
-            &cfg.names[1]
+            legacy::label(&cfg.names[1])
         };
         let line = format!("{profile} · {route}");
         if self.last != status || self.last_profile != line {
@@ -197,18 +198,11 @@ fn strings(items: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
 }
 fn driver_installed() -> bool {
     cfg!(target_os = "macos")
-        && std::path::Path::new(
-            "/Library/Audio/Plug-Ins/HAL/RustCuster.driver/Contents/MacOS/RustCusterHAL",
-        )
-        .is_file()
+        && std::path::Path::new("/Library/Audio/Plug-Ins/HAL/Onda.driver/Contents/MacOS/OndaHAL")
+            .is_file()
 }
-// Both packages install at the same path so CoreAudio keeps the device UID.
 fn legacy_driver_installed() -> bool {
-    cfg!(target_os = "macos")
-        && std::fs::read_to_string(
-            "/Library/Audio/Plug-Ins/HAL/RustCuster.driver/Contents/Info.plist",
-        )
-        .is_ok_and(|s| s.contains("<string>RustCuster Microphone</string>"))
+    cfg!(target_os = "macos") && std::path::Path::new(legacy::DRIVER).is_dir()
 }
 fn installer() -> Option<PathBuf> {
     if !cfg!(target_os = "macos") {
@@ -283,7 +277,7 @@ impl App {
         let legacy = legacy_driver_installed();
         let pending = !legacy
             && driver_installed()
-            && (!available || self.native_output.as_deref() == Some("RustCuster Microphone"));
+            && (!available || self.native_output.as_deref() == Some(legacy::MIC));
         // Opening Installer alone does not mean installation succeeded.
         if self.creating_mic && !legacy && (available || pending) && !self.active {
             self.config.output_choice = Some(
@@ -310,7 +304,10 @@ impl App {
             names[1] = resolve_output(&outputs, self.config.output_choice.as_deref())
         }
         ui.set_inputs(strings(inputs));
-        ui.set_outputs(strings(std::iter::once(EMPTY[1].into()).chain(outputs)));
+        ui.set_outputs(strings(
+            std::iter::once(EMPTY[1].into())
+                .chain(outputs.iter().map(|n| legacy::label(n).to_owned())),
+        ));
         ui.set_phones(strings(
             std::iter::once(EMPTY[2].into()).chain(all.into_iter().filter(|n| !virtual_device(n))),
         ));
@@ -353,7 +350,7 @@ impl App {
                 if n.is_empty() {
                     EMPTY[i].into()
                 } else {
-                    n.clone()
+                    legacy::label(n).to_owned()
                 }
             },
         )));
@@ -405,6 +402,11 @@ impl App {
                 let i = i as usize;
                 self.config.names[i] = if value == EMPTY[i] {
                     String::new()
+                } else if i == 1 && value == legacy::LABEL {
+                    devices(false)
+                        .into_iter()
+                        .find(|n| legacy::device(n))
+                        .unwrap_or_default()
                 } else {
                     value.to_string()
                 };

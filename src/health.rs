@@ -1,4 +1,4 @@
-use rustcuster_core::Mode;
+use onda_core::Mode;
 use serde::{Deserialize, Serialize};
 
 #[derive(Default, Clone, Copy, Serialize, Deserialize)]

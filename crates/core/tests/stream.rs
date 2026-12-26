@@ -1,4 +1,4 @@
-use rustcuster_core::*;
+use onda_core::*;
 use std::time::{Duration, Instant};
 fn gaming() -> Settings {
     Preset::Gaming.settings()
@@ -6,7 +6,7 @@ fn gaming() -> Settings {
 
 #[test]
 fn invalid_updates_leave_current_stream_usable() {
-    let mut p = RustCuster::from_settings(gaming()).unwrap();
+    let mut p = Onda::from_settings(gaming()).unwrap();
     let mut bad = gaming();
     bad.eq[2][2] = 0.;
     assert!(p.configure(bad).is_err());
@@ -22,7 +22,7 @@ fn invalid_updates_leave_current_stream_usable() {
 
 #[test]
 fn missing_weights_dont_break_eco() {
-    let mut live = LiveProcessor::new(RustCuster::with_models(gaming(), "missing-dir").unwrap());
+    let mut live = LiveProcessor::new(Onda::with_models(gaming(), "missing-dir").unwrap());
     let start = Instant::now();
     loop {
         let mut frame = [0.1; FRAME_SIZE];
@@ -38,7 +38,7 @@ fn missing_weights_dont_break_eco() {
 
 #[test]
 fn latest_selection_wins() {
-    let mut live = LiveProcessor::new(RustCuster::from_settings(gaming()).unwrap());
+    let mut live = LiveProcessor::new(Onda::from_settings(gaming()).unwrap());
     let mut x = [0.01; FRAME_SIZE];
     assert_eq!(
         live.process(Preset::Studio.settings(), &mut x).unwrap(),
@@ -68,7 +68,7 @@ fn latest_selection_wins() {
 fn no_weights_required_until_enabled() {
     let mut s = Preset::Studio.settings();
     s.on[1] = false;
-    let mut p = RustCuster::with_models(s, "missing-dir").unwrap();
+    let mut p = Onda::with_models(s, "missing-dir").unwrap();
     p.process(&mut [0.1; 480]).unwrap();
     assert!(p.configure(Preset::Studio.settings()).is_err());
     assert!(p.settings() == s);
@@ -83,7 +83,7 @@ fn no_weights_required_until_enabled() {
 #[test]
 fn same_mode_reloads_in_background_after_bypass() {
     let mut s = gaming();
-    let mut live = LiveProcessor::new(RustCuster::from_settings(s).unwrap());
+    let mut live = LiveProcessor::new(Onda::from_settings(s).unwrap());
     s.bypass = true;
     let mut x = [0.01; 480];
     assert_eq!(live.process(s, &mut x).unwrap(), Update::Ready);

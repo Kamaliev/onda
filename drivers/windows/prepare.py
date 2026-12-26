@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 here = Path(__file__).resolve().parent
 target = here.parents[1] / 'target'
 source = target / 'driver-src/AudioMirror'
-project = target / 'wdk/RustCusterAudio'
+project = target / 'wdk/OndaAudio'
 revision = 'a9618d1ab4114e3e35e8e50ae804a4205315d1f2'
 if not (source / '.git').exists():
     subprocess.run(['git', 'init', '-q', str(source)], check=True)
@@ -29,7 +29,7 @@ for path in (source / 'AudioMirror').iterdir():
     if path.suffix not in {'.cpp','.h','.inf','.vcxproj'}:
         continue
     name = path.name
-    dest = project / name.replace('AudioMirror', 'RustCusterAudio')
+    dest = project / name.replace('AudioMirror', 'OndaAudio')
     if name == 'RingBuffer.h':
         shutil.copyfile(here / name, dest)
         continue
@@ -42,9 +42,9 @@ for path in (source / 'AudioMirror').iterdir():
             text = text.replace('AudioMirror '+label+' Input','Onda Mic')
             text = text.replace('AudioMirror '+label+' Output','Onda Send')
         text = text.replace('AudioMirror Virtual Device','Onda Audio')
-        text = text.replace('AudioMirror','RustCusterAudio').replace('Jannes Peters','Onda')
+        text = text.replace('AudioMirror','OndaAudio').replace('Jannes Peters','Onda')
     if name == 'AudioMirror.vcxproj':
-        text = text.replace('AudioMirror','RustCusterAudio')
+        text = text.replace('AudioMirror','OndaAudio')
         text = text.replace('31F31615-77BA-469C-80B9-10AA47185BE8','00E296F2-F1B5-4708-86D5-BC1AFFA90780')
         text = replace(text, '<ItemDefinitionGroup Condition="[^"]+Debug\\|x64[^"]+">', '<ItemDefinitionGroup>')
         # Upstream only specifies portcls and stdunk libraries for Debug x64.
@@ -88,4 +88,4 @@ for path in (source / 'AudioMirror').iterdir():
         text = replace(text,r'if \(m_PairedStream\) m_PairedStream->WriteAudioPacket.*?;', 'm_RingBuffer->Put(m_pDmaBuffer + bufferOffset, runWrite);')
     dest.write_text(text, encoding='utf-8')
 shutil.copyfile(here / 'AudioQueue.hpp', project / 'AudioQueue.hpp')
-print(project / 'RustCusterAudio.vcxproj')
+print(project / 'OndaAudio.vcxproj')

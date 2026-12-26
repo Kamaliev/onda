@@ -1,4 +1,4 @@
-use rustcuster_core::Frame;
+use onda_core::Frame;
 use std::collections::VecDeque;
 
 #[derive(Default)]

@@ -1,7 +1,7 @@
 //! Session-local enrollment. Only progress and a possible failure cross IPC.
 use crate::speaker::SpeakerCheck;
 use anyhow::{ensure, Context, Result};
-use rustcuster_core::{
+use onda_core::{
     rms,
     voice::{VoiceBlock, VoiceIsolator},
     Frame,

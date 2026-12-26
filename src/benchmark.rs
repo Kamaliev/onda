@@ -1,4 +1,4 @@
-use rustcuster_core::{Mode, RustCuster, Settings};
+use onda_core::{Mode, Onda, Settings};
 pub fn benchmark(file: &str) -> anyhow::Result<()> {
     let mut wav = hound::WavReader::open(file)?;
     anyhow::ensure!(
@@ -17,7 +17,7 @@ pub fn benchmark(file: &str) -> anyhow::Result<()> {
             ..Default::default()
         };
         settings.on[1] = true;
-        let mut model = RustCuster::from_settings(settings)?;
+        let mut model = Onda::from_settings(settings)?;
         let mut y = Vec::with_capacity(raw.len());
         let start = std::time::Instant::now();
         for &chunk in raw.as_chunks::<480>().0 {
@@ -101,7 +101,7 @@ pub fn check_voice(reference: &str, mixed: &str, strict: bool) -> anyhow::Result
         times.push(t.elapsed().as_secs_f64() * 1000.);
         blocked += usize::from(worker.attenuating());
         energy += x.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>();
-        peak = peak.max(rustcuster_core::peak(&x));
+        peak = peak.max(onda_core::peak(&x));
     }
     let dry = input.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>();
     println!(

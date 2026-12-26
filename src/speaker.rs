@@ -1,7 +1,7 @@
 //! Check the recent speaker off the audio thread. Reuse a single work buffer.
 //! An overloaded verifier can never accumulate a backlog of old decisions.
 use anyhow::{Context, Result};
-use rustcuster_core::{
+use onda_core::{
     verifier::{MatchWindow, SpeakerVerifier},
     voice::VoiceBlock,
 };

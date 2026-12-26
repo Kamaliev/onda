@@ -26,8 +26,8 @@ auto createDriver() {
     aspl::DeviceParameters p;
     p.Name = "Onda Mic";
     p.Manufacturer = "Onda";
-    p.DeviceUID = "local.rustcuster.microphone.v1";
-    p.ModelUID = "local.rustcuster.virtual";
+    p.DeviceUID = "local.onda.microphone.v1";
+    p.ModelUID = "local.onda.virtual";
     p.SampleRate = 48000;
     p.ChannelCount = 1;
     p.CanBeDefaultForSystemSounds = false;
@@ -44,7 +44,7 @@ auto createDriver() {
 }
 }
 
-extern "C" void* RustCusterFactory(CFAllocatorRef, CFUUIDRef type) {
+extern "C" void* OndaFactory(CFAllocatorRef, CFUUIDRef type) {
     if (!type || !CFEqual(type, kAudioServerPlugInTypeUUID)) return nullptr;
     static const auto driver = createDriver();
     return driver->GetReference();

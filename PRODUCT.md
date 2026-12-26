@@ -1,4 +1,4 @@
-# RustCuster
+# Onda
 
 ## Platform
 Нативное настольное приложение на Rust и Slint для Windows 11 x64 и macOS на Apple Silicon.

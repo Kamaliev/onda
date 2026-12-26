@@ -1,5 +1,5 @@
 //! Run a complete 16 kHz fixture including the final overlap.
-use rustcuster_core::voice::VoiceIsolator;
+use onda_core::voice::VoiceIsolator;
 use std::{fs, time::Instant};
 fn samples(path: &str) -> anyhow::Result<Vec<f32>> {
     let bytes = fs::read(path)?;

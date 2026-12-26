@@ -9,7 +9,7 @@ use global_hotkey::{
     hotkey::{Code, HotKey, Modifiers},
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
 };
-use rustcuster_core::Settings;
+use onda_core::Settings;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -47,7 +47,7 @@ pub enum Request {
     Configure(Settings),
     Edit(usize, f32),
     Effect(usize),
-    Mode(rustcuster_core::Mode),
+    Mode(onda_core::Mode),
     Devices([String; 3], Option<String>),
     Automatic,
     AddRule(crate::rules::Rule),
@@ -244,7 +244,7 @@ impl Controller {
                         a.s = s;
                     }
                     Mode(mode) => a.s.mode = mode,
-                    Effect(i) if i == rustcuster_core::Effect::Room as usize => {
+                    Effect(i) if i == onda_core::Effect::Room as usize => {
                         a.s.room_on = !a.s.room_on
                     }
                     Effect(i) => {
@@ -304,7 +304,7 @@ impl Controller {
                         a.calibrate = if a.calibrate > 0 {
                             0
                         } else {
-                            rustcuster_core::CALIBRATION_FRAMES
+                            onda_core::CALIBRATION_FRAMES
                         };
                     }
                     ApplyCalibration => {
@@ -485,8 +485,8 @@ impl ApplicationHandler<Event> for Host {
                 } else {
                     id.strip_prefix("preset/")
                         .and_then(|v| v.parse::<usize>().ok())
-                        .filter(|&i| i < rustcuster_core::NAMES.len())
-                        .map(rustcuster_core::preset)
+                        .filter(|&i| i < onda_core::NAMES.len())
+                        .map(onda_core::preset)
                 };
                 if let Some(s) = settings {
                     let _ = self.control.apply(Request::Configure(s));
@@ -573,6 +573,7 @@ pub fn run() -> Result<()> {
         }
         Err(e) => return Err(e.into()),
     }
+    crate::legacy::migrate(&path)?;
     let mut builder = EventLoop::<Event>::with_user_event();
     #[cfg(target_os = "macos")]
     {
@@ -623,7 +624,7 @@ fn mic_profile_changes_only_on_input_switch() {
     use Request::*;
     let mut c = Controller::default();
     let devices = |mic: &str, out: &str| Devices([mic.into(), out.into(), String::new()], None);
-    let s = rustcuster_core::preset(1);
+    let s = onda_core::preset(1);
     c.apply(Profiles([("Игра".into(), s)].into())).unwrap();
     c.apply(devices("USB", "")).unwrap();
     c.apply(Bind(Some("Игра".into()))).unwrap();
@@ -645,7 +646,7 @@ fn mic_profile_changes_only_on_input_switch() {
 fn rules_survive_reconnect_but_temporary_profile_does_not_replace_baseline() {
     let mut c = Controller::default();
     let before = c.state.lock().unwrap().s;
-    let profile = rustcuster_core::preset(2);
+    let profile = onda_core::preset(2);
     c.apply(Request::Profiles([("Стрим".into(), profile)].into()))
         .unwrap();
     c.apply(Request::AddRule(crate::rules::Rule {
@@ -676,7 +677,7 @@ fn explicit_local_test_survives_relaunch_and_device_refresh() {
         .unwrap();
     let saved = toml::to_string(&c.config).unwrap();
     let restored: Config = toml::from_str(&saved).unwrap();
-    let outputs = ["RustCuster Microphone".to_owned()];
+    let outputs = ["Onda Mic".to_owned()];
     assert_eq!(
         crate::audio::resolve_output(&outputs, restored.output_choice.as_deref()),
         ""

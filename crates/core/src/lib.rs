@@ -2,8 +2,8 @@
 //! No audio devices, windows, or global event loop are required.
 //!
 //! ```
-//! use rustcuster_core::{RustCuster, Preset, FRAME_SIZE};
-//! let mut voice = RustCuster::from_settings(Preset::Gaming.settings())?;
+//! use onda_core::{Onda, Preset, FRAME_SIZE};
+//! let mut voice = Onda::from_settings(Preset::Gaming.settings())?;
 //! voice.set_noise_suppression(0.85)?;
 //! voice.enable_compressor(true);
 //! let mut frame = [0.0; FRAME_SIZE];
@@ -159,12 +159,12 @@ fn model_directory() -> Result<PathBuf> {
     }
 }
 /// Stateful processor. Use one instance per independent stream.
-pub struct RustCuster {
+pub struct Onda {
     chain: dsp::Chain,
     settings: Settings,
     dir: PathBuf,
 }
-impl RustCuster {
+impl Onda {
     pub fn new() -> Result<Self> {
         Self::from_settings(Settings::default())
     }

@@ -52,7 +52,7 @@ pub fn processes() -> HashSet<String> {
 
 #[test]
 fn priority_and_restore() {
-    use rustcuster_core::preset;
+    use onda_core::preset;
     let mut config = Config {
         automatic: true,
         ..Default::default()
@@ -89,5 +89,5 @@ fn detect_own_process() {
     let name = key(&own.file_name().unwrap().to_string_lossy());
     assert!(processes()
         .iter()
-        .any(|p| p.starts_with("rustcuster") && name.starts_with(p)));
+        .any(|p| p.starts_with("onda") && name.starts_with(p)));
 }

@@ -1,4 +1,4 @@
-use crate::{Frame, Mode, RustCuster, Settings};
+use crate::{Frame, Mode, Onda, Settings};
 use anyhow::Result;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
@@ -10,19 +10,19 @@ pub enum Update {
 }
 /// Load at most one replacement at a time. Poll by calling process once per input block.
 pub struct LiveProcessor {
-    active: RustCuster,
-    pending: Option<(Mode, Receiver<Result<Box<RustCuster>>>)>,
-    warming: Option<(Box<RustCuster>, usize)>,
+    active: Onda,
+    pending: Option<(Mode, Receiver<Result<Box<Onda>>>)>,
+    warming: Option<(Box<Onda>, usize)>,
 }
 impl LiveProcessor {
-    pub fn new(active: RustCuster) -> Self {
+    pub fn new(active: Onda) -> Self {
         Self {
             active,
             pending: None,
             warming: None,
         }
     }
-    pub fn active(&self) -> &RustCuster {
+    pub fn active(&self) -> &Onda {
         &self.active
     }
     /// On a failed update the current processor remains usable. Revert the requested
@@ -73,7 +73,7 @@ impl LiveProcessor {
             std::thread::Builder::new()
                 .name("model-loader".into())
                 .spawn(move || {
-                    let _ = tx.send(RustCuster::with_models(requested, dir).map(Box::new));
+                    let _ = tx.send(Onda::with_models(requested, dir).map(Box::new));
                 })?;
             self.pending = Some((requested.mode, rx));
         }

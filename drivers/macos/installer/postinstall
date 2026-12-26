@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+# Disable only the previous Onda driver, keeping a backup for rollback.
+old="${3%/}/Library/Audio/Plug-Ins/HAL/RustCuster.driver"
+if [ -d "$old" ] && [ ! -L "$old" ] &&
+   [ "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$old/Contents/Info.plist")" = local.rustcuster.hal ]; then
+    backup=$(mktemp -d "${3%/}/Library/Audio/Plug-Ins/HAL/.onda-backup.XXXXXX")
+    /bin/mv "$old" "$backup/previous.disabled"
+fi

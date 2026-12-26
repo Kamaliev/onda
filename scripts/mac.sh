@@ -7,7 +7,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/models"
 mkdir -p target/Onda.iconset
 xcrun swift scripts/icon.swift
 iconutil -c icns target/Onda.iconset -o "$app/Contents/Resources/Onda.icns"
-cp target/release/rustcuster "$app/Contents/MacOS/Onda"
+cp target/release/onda "$app/Contents/MacOS/Onda"
 cp models/*.onnx models/LICENSE "$app/Contents/Resources/models/"
 mkdir -p "$app/Contents/Resources/models/voice"
 cp models/voice/* "$app/Contents/Resources/models/voice/"
@@ -16,11 +16,11 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>Onda</string>
-<key>CFBundleIdentifier</key><string>local.rustcuster.audio</string>
+<key>CFBundleIdentifier</key><string>local.onda.audio</string>
 <key>CFBundleIconFile</key><string>Onda.icns</string>
 <key>CFBundleName</key><string>Onda</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.3</string>
+<key>CFBundleShortVersionString</key><string>0.1.4</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>Локальная обработка вашего голоса для игр и звонков.</string>

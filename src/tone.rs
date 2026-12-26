@@ -51,6 +51,6 @@ fn reversible_and_bounded() {
         }
     }
     assert!(s == out);
-    t.sync(rustcuster_core::preset(1));
+    t.sync(onda_core::preset(1));
     assert!(t.base.is_none());
 }

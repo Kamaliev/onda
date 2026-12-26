@@ -1,4 +1,4 @@
-use rustcuster_core::Mode;
+use onda_core::Mode;
 
 /// Decisions use processed 10 ms blocks. Loader warm-up is excluded.
 pub struct Adaptive {

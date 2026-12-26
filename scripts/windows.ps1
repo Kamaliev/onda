@@ -5,7 +5,7 @@ cargo build --locked --release
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $dir = "target/release/Onda-win64"
 New-Item -ItemType Directory -Force "$dir/models" | Out-Null
-Copy-Item target/release/rustcuster.exe "$dir/Onda.exe"
+Copy-Item target/release/onda.exe "$dir/Onda.exe"
 Copy-Item README.md $dir
 Copy-Item models/*.onnx, models/LICENSE "$dir/models"
 New-Item -ItemType Directory -Force "$dir/models/voice" | Out-Null
