@@ -18,9 +18,6 @@ export component MainWindow inherits Window {
     min-width: 856px; min-height: 560px; preferred-width: 940px; preferred-height: 716px;
     in property <[string]> inputs;
     in property <int> channel;
-    in property <[float]> studio;
-    in property <bool> broadcast;
-    callback studio-edit(int,float);
     in property <[string]> outputs;
     in property <[string]> phones;
     in property <[string]> profiles;
@@ -74,7 +71,6 @@ export component MainWindow inherits Window {
     in property <bool> legacy-driver;
     in property <bool> installable;
     in property <bool> has-native;
-    in property <bool> on-windows;
     in property <bool> waiting-driver;
     in property <bool> adaptive;
     in property <string> health;
@@ -110,7 +106,7 @@ export component MainWindow inherits Window {
     private property <bool> rules-page;
 
     icon: @image-url("icons/mark.svg");
-    private property <[string]> titles: ["Микрофон","Обработка","Профили","Настройки","Диагностика","Мой голос","Студия"];
+    private property <[string]> titles: ["Микрофон","Обработка","Профили","Настройки","Диагностика","Мой голос"];
     private property <[string]> presets: ["Natural","Gaming","Stream","Podcast","Noisy Room"];
     private property <[string]> descriptions: ["Естественный тембр для звонков","Малая задержка для голосового чата","Ровная громкость для стримов","Тёплый голос для записи речи","Подавление постоянного шума"];
     in property <string> binding;
@@ -131,7 +127,7 @@ export component MainWindow inherits Window {
                 Rectangle {height: root.height < 630px ? 2px : 18px;}
                 for title[i] in root.titles: Key {
                     tab: true; caption: i == 3 && root.update-available ? "Настройки  ●" : title; lit: root.page == i;
-                    icon: i == 0 ? @image-url("icons/mic.svg") : i == 1 ? @image-url("icons/sliders.svg") : i == 2 ? @image-url("icons/profiles.svg") : i == 3 ? @image-url("icons/settings.svg") : i == 4 ? @image-url("icons/calibrate.svg") : i == 5 ? @image-url("icons/voice.svg") : @image-url("icons/studio.svg");
+                    icon: i == 0 ? @image-url("icons/mic.svg") : i == 1 ? @image-url("icons/sliders.svg") : i == 2 ? @image-url("icons/profiles.svg") : i == 3 ? @image-url("icons/settings.svg") : i == 4 ? @image-url("icons/calibrate.svg") : @image-url("icons/voice.svg");
                     clicked => {root.page = i;}
                 }
                 Rectangle {height: 12px;}
@@ -183,34 +179,6 @@ export component MainWindow inherits Window {
                 content-height: max(self.visible-height, root.page == 2 && root.rules-page ? max(426px, 290px + root.rules.length * 44px) : 426px);
                 Rectangle {
                     x: 4px; y: 0px; width: body.visible-width - (body.visible-height < body.content-height ? 20px : 8px); height: body.content-height;
-                if root.page == 6: VerticalLayout {
-                    spacing: 9px;
-                    HorizontalLayout {height: 36px; spacing: 10px;
-                        Heading {text: "FIFINE A8 · Broadcast";}
-                        Rectangle {}
-                        Key {caption: root.broadcast ? "Применено" : "Применить пресет"; enabled: !root.broadcast; strong: !root.broadcast; clicked => {root.action("broadcast");}}
-                    }
-                    Group {height: 261px; VerticalLayout {
-                        padding-left: 16px; padding-right: 16px; padding-top: 9px; padding-bottom: 9px; spacing: 5px;
-                        Fader {param: {label:"Характер",value:root.studio[0],low:0,high:100,unit:"%",reset:0}; edited(v) => {root.studio-edit(0,v);}}
-                        HorizontalLayout {height: 16px; padding-left: 147px; padding-right: 90px;
-                            Subtle {text: "Естественный";} Rectangle {} Subtle {text: "Кино";}
-                        }
-                        Line {}
-                        Fader {param: {label:"Тон",value:root.studio[1],low:-3,high:0,unit:"пт",reset:-2}; edited(v) => {root.studio-edit(1,v);}}
-                        Fader {param: {label:"Форманты",value:root.studio[2],low:-10,high:10,unit:"%",reset:-4}; edited(v) => {root.studio-edit(2,v);}}
-                        Fader {param: {label:"Бархат",value:root.studio[3],low:0,high:100,unit:"%",reset:40}; edited(v) => {root.studio-edit(3,v);}}
-                        Fader {param: {label:"Радиоголос",value:root.studio[4],low:0,high:100,unit:"%",reset:65}; edited(v) => {root.studio-edit(4,v);}}
-                    }}
-                    HorizontalLayout {height: 34px; spacing: 6px;
-                        Key {caption: "Калибровка"; clicked => {root.health-page = false; root.page = 4;}}
-                        Rectangle {}
-                        Key {caption: root.recording == "" ? "Записать 10 с" : root.recording; enabled: root.active && !root.voice-busy && root.recording == ""; clicked => {root.action("record");}}
-                        for name[i] in ["До","После"]: Key {width: 72px; caption: name; enabled: root.ready && root.has-phones && !root.voice-busy; lit: root.playback == i+1; clicked => {root.choose(4,name);}}
-                    }
-                    Subtle {height: 38px; wrap: word-wrap; text: root.bypass ? "Включите эффекты в боковой панели." : root.studio[0] == 0 ? "Студия выключена. Примените пресет или увеличьте «Характер», чтобы добавить эффекты к текущему профилю." : "Сдвиг тона " + round(root.studio[1]*root.studio[0]/10)/10 + " полутона · Форманты " + round(root.studio[2]*root.studio[0]/10)/10 + "% · Задержка студии ≈23 мс";}
-                    Rectangle {}
-                }
                 if root.page == 0: VerticalLayout {
                     spacing: 8px;
                     HorizontalLayout {
@@ -259,8 +227,7 @@ export component MainWindow inherits Window {
                         if root.installable: Key {height: 26px; quiet: true; caption: root.legacy-driver ? "Обновить до Onda Mic" : "Создать виртуальный микрофон"; icon: @image-url("icons/install.svg"); enabled: root.editable; clicked => {root.action("install");}}
                         if root.waiting-driver: Subtle {text: "Драйвер установлен · перезагрузите Mac"; vertical-alignment: center;}
                         if root.has-native && !root.native && !root.installable && !root.waiting-driver: Key {height: 26px; quiet: true; caption: "Выбрать Onda Mic"; icon: @image-url("icons/mic.svg"); enabled: root.editable; clicked => {root.action("use-native");}}
-                        if root.on-windows && !root.has-native: Subtle {text: "Onda Mic не установлен"; vertical-alignment: center;}
-                        if !root.on-windows && !root.has-native && !root.installable && !root.waiting-driver: Key {height: 26px; quiet: true; caption: "Сайт VB-CABLE"; icon: @image-url("icons/install.svg"); clicked => {root.action("cable");}}
+                        if !root.has-native && !root.installable && !root.waiting-driver: Key {height: 26px; quiet: true; caption: "Сайт VB-CABLE"; icon: @image-url("icons/install.svg"); clicked => {root.action("cable");}}
                         Rectangle {}
                         Key {height: 26px; quiet: true; icon: @image-url("icons/calibrate.svg"); caption: "Калибровка"; clicked => {root.health-page = false; root.page = 4;}}
                     }
@@ -626,7 +593,7 @@ export component MainWindow inherits Window {
             }
             if root.message == "" && root.status-note == "" && (root.page != 2 || root.undo-label == ""): Subtle {
                 height: 34px; wrap: word-wrap; vertical-alignment: top;
-                text: root.page == 6 ? "Говорите в переднюю сторону A8 с расстояния 15 см. После правок запишите новую фразу и сравните в наушниках." : root.page == 5 ? (!root.active ? "Запустите обработку, чтобы записать образец. Для сравнения выберите наушники." : "Фильтр может пропустить чужую речь. Для приватного разговора отключите микрофон.") :
+                text: root.page == 5 ? (!root.active ? "Запустите обработку, чтобы записать образец. Для сравнения выберите наушники." : "Фильтр может пропустить чужую речь. Для приватного разговора отключите микрофон.") :
                     root.page == 4 ? (root.health-page ? "Измерения обновляются раз в секунду во время обработки." : !root.active ? "Запустите обработку для теста. Для сравнения выберите наушники." : !root.has-phones ? "Для прослушивания выберите наушники на вкладке «Микрофон»." : "При отключении повтора его фрагмент удаляется.") :
                     root.calibration != "" ? root.calibration :
                     root.page == 1 ? (root.tone-page ? "Двойной щелчок по шкале сбрасывает параметр. Щёлкните по числу для точного ввода." : root.effect == 3 ? "Перетаскивайте точки вверх или вниз. Для точной настройки выберите полосу." : "Закрашенный кружок означает, что эффект включён. Двойной щелчок по шкале сбрасывает параметр.") :

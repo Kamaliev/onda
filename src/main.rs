@@ -110,11 +110,7 @@ impl Tray {
                     .find(|(i, _)| preset(*i) == state.s)
                     .map(|(_, n)| *n)
             })
-            .unwrap_or(if state.s == onda_core::broadcast() {
-                "FIFINE A8 · Broadcast"
-            } else {
-                "Свои настройки"
-            });
+            .unwrap_or("Свои настройки");
         let route = if cfg.names[1].is_empty() {
             "Без передачи"
         } else {
@@ -325,7 +321,6 @@ impl App {
             self.creating_mic = false;
         }
         ui.set_legacy_driver(legacy);
-        ui.set_on_windows(cfg!(windows));
         ui.set_has_native(available);
         ui.set_waiting_driver(pending);
         ui.set_installable((!available || legacy) && !pending && installer().is_some());
@@ -553,7 +548,6 @@ impl App {
                 }
                 ui.set_autostart(l.is_enabled()?);
             }
-            "broadcast" => self.send(ui, Request::Configure(onda_core::broadcast())),
             "undo-tone" => {
                 if let Some(base) = self.tone.base.take() {
                     self.tone = Default::default();
@@ -604,8 +598,6 @@ impl App {
         ui.set_density(self.tone.values[2]);
         if self.shown != Some(a.s) {
             self.shown = Some(a.s);
-            ui.set_studio(ModelRc::from(a.s.studio.as_slice()));
-            ui.set_broadcast(a.s == onda_core::broadcast());
             ui.set_params(ModelRc::from(
                 controls(&mut self.config.current, None).as_slice(),
             ));
@@ -615,9 +607,7 @@ impl App {
             ui.set_mode(a.s.mode as i32);
             ui.set_preset((0..5).find(|i| preset(*i) == a.s).map_or(-1, |i| i as i32));
         }
-        let current = if ui.get_broadcast() {
-            "FIFINE A8 · Broadcast"
-        } else if ui.get_preset() >= 0 {
+        let current = if ui.get_preset() >= 0 {
             NAMES[ui.get_preset() as usize]
         } else {
             self.config
@@ -765,8 +755,7 @@ impl App {
                     12
                 } else {
                     actual.delay_ms()
-                } + actual.studio_delay_ms()
-                    + h.queue_ms as usize
+                } + h.queue_ms as usize
                     + h.buffer_ms as usize
                     + usize::from(!actual.bypass && actual.on[7]),
                 if a.drops > 0 {
@@ -856,11 +845,6 @@ fn main() -> anyhow::Result<()> {
     });
     callback!(on_choose, |app, ui, index, value| {
         app.choose(ui, index, &value);
-    });
-    callback!(on_studio_edit, |app, ui, i, v| {
-        let mut s = app.state.s;
-        s.studio[i as usize] = v;
-        app.send(ui, Request::Configure(s));
     });
     callback!(on_tone, |app, ui, i, v| {
         let s = app.tone.adjust(app.state.s, i as usize, v);

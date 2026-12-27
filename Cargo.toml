@@ -3,7 +3,7 @@ members=["crates/core"]
 default-members=[".","crates/core"]
 [package]
 name="onda"
-version="0.1.6"
+version="0.1.7"
 edition="2021"
 [dependencies]
 anyhow="1"
