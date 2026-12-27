@@ -110,7 +110,11 @@ impl Tray {
                     .find(|(i, _)| preset(*i) == state.s)
                     .map(|(_, n)| *n)
             })
-            .unwrap_or("Свои настройки");
+            .unwrap_or(if state.s == onda_core::broadcast() {
+                "FIFINE A8 · Broadcast"
+            } else {
+                "Свои настройки"
+            });
         let route = if cfg.names[1].is_empty() {
             "Без передачи"
         } else {
@@ -201,6 +205,7 @@ struct App {
     config: Config,
     shown: Option<Settings>,
     sys: sysinfo::System,
+    menus: [Vec<(String, String)>; 3],
     native_output: Option<String>,
     setup_started: Option<Instant>,
     creating_mic: bool,
@@ -296,12 +301,14 @@ impl App {
         }
     }
     fn refresh(&mut self, ui: &MainWindow) {
-        let inputs: Vec<_> = devices(true)
+        self.menus[0] = device_menu(true)
             .into_iter()
-            .filter(|n| !virtual_device(n))
+            .filter(|(key, _)| !virtual_device(key))
             .collect();
-        let all = devices(false);
-        let outputs: Vec<_> = all.iter().filter(|n| virtual_device(n)).cloned().collect();
+        (self.menus[1], self.menus[2]) = device_menu(false)
+            .into_iter()
+            .partition(|(key, _)| virtual_device(key));
+        let outputs: Vec<_> = self.menus[1].iter().map(|(key, _)| key.clone()).collect();
         self.native_output = outputs.iter().find(|d| native_device(d)).cloned();
         let available = self.native_output.is_some();
         let legacy = legacy_driver_installed();
@@ -318,6 +325,7 @@ impl App {
             self.creating_mic = false;
         }
         ui.set_legacy_driver(legacy);
+        ui.set_on_windows(cfg!(windows));
         ui.set_has_native(available);
         ui.set_waiting_driver(pending);
         ui.set_installable((!available || legacy) && !pending && installer().is_some());
@@ -328,19 +336,25 @@ impl App {
         }
         let names = &mut self.config.names;
         if !self.active && names[0].is_empty() {
-            names[0] = inputs.first().cloned().unwrap_or_default()
+            names[0] = self.menus[0]
+                .first()
+                .map(|row| row.0.clone())
+                .unwrap_or_default()
         }
         if !self.active {
             names[1] = resolve_output(&outputs, self.config.output_choice.as_deref())
         }
-        ui.set_inputs(strings(inputs));
-        ui.set_outputs(strings(
-            std::iter::once(EMPTY[1].into())
-                .chain(outputs.iter().map(|n| legacy::label(n).to_owned())),
-        ));
-        ui.set_phones(strings(
-            std::iter::once(EMPTY[2].into()).chain(all.into_iter().filter(|n| !virtual_device(n))),
-        ));
+        let labels = |i: usize| {
+            strings(
+                (i != 0)
+                    .then(|| EMPTY[i].to_owned())
+                    .into_iter()
+                    .chain(self.menus[i].iter().map(|row| row.1.clone())),
+            )
+        };
+        ui.set_inputs(labels(0));
+        ui.set_outputs(labels(1));
+        ui.set_phones(labels(2));
         self.selections(ui);
         if !self.active {
             self.send(
@@ -380,7 +394,11 @@ impl App {
                 if n.is_empty() {
                     EMPTY[i].into()
                 } else {
-                    legacy::label(n).to_owned()
+                    self.menus[i]
+                        .iter()
+                        .find(|row| &row.0 == n)
+                        .map(|row| row.1.clone())
+                        .unwrap_or_else(|| legacy::label(base_name(n)).to_owned())
                 }
             },
         )));
@@ -436,13 +454,10 @@ impl App {
                 let i = i as usize;
                 self.config.names[i] = if value == EMPTY[i] {
                     String::new()
-                } else if i == 1 && value == legacy::LABEL {
-                    devices(false)
-                        .into_iter()
-                        .find(|n| legacy::device(n))
-                        .unwrap_or_default()
+                } else if let Some(row) = self.menus[i].iter().find(|row| row.1 == value) {
+                    row.0.clone()
                 } else {
-                    value.to_string()
+                    return;
                 };
                 if i == 1 {
                     self.creating_mic = false;
@@ -538,6 +553,7 @@ impl App {
                 }
                 ui.set_autostart(l.is_enabled()?);
             }
+            "broadcast" => self.send(ui, Request::Configure(onda_core::broadcast())),
             "undo-tone" => {
                 if let Some(base) = self.tone.base.take() {
                     self.tone = Default::default();
@@ -588,6 +604,8 @@ impl App {
         ui.set_density(self.tone.values[2]);
         if self.shown != Some(a.s) {
             self.shown = Some(a.s);
+            ui.set_studio(ModelRc::from(a.s.studio.as_slice()));
+            ui.set_broadcast(a.s == onda_core::broadcast());
             ui.set_params(ModelRc::from(
                 controls(&mut self.config.current, None).as_slice(),
             ));
@@ -597,7 +615,9 @@ impl App {
             ui.set_mode(a.s.mode as i32);
             ui.set_preset((0..5).find(|i| preset(*i) == a.s).map_or(-1, |i| i as i32));
         }
-        let current = if ui.get_preset() >= 0 {
+        let current = if ui.get_broadcast() {
+            "FIFINE A8 · Broadcast"
+        } else if ui.get_preset() >= 0 {
             NAMES[ui.get_preset() as usize]
         } else {
             self.config
@@ -745,7 +765,8 @@ impl App {
                     12
                 } else {
                     actual.delay_ms()
-                } + h.queue_ms as usize
+                } + actual.studio_delay_ms()
+                    + h.queue_ms as usize
                     + h.buffer_ms as usize
                     + usize::from(!actual.bypass && actual.on[7]),
                 if a.drops > 0 {
@@ -835,6 +856,11 @@ fn main() -> anyhow::Result<()> {
     });
     callback!(on_choose, |app, ui, index, value| {
         app.choose(ui, index, &value);
+    });
+    callback!(on_studio_edit, |app, ui, i, v| {
+        let mut s = app.state.s;
+        s.studio[i as usize] = v;
+        app.send(ui, Request::Configure(s));
     });
     callback!(on_tone, |app, ui, i, v| {
         let s = app.tone.adjust(app.state.s, i as usize, v);

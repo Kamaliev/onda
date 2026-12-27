@@ -58,7 +58,42 @@ impl State {
     }
 }
 pub type Shared = Arc<Mutex<State>>;
-fn endpoints(input: bool) -> Vec<(String, String, Device)> {
+fn windows_label<'a>(
+    name: &'a str,
+    friendly: Option<&'a str>,
+    interface: Option<&'a str>,
+    input: bool,
+) -> &'a str {
+    [friendly, Some(name), interface]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|s| {
+            let id = s.trim_matches(['{', '}']);
+            !(id.is_empty()
+                || (id.len() >= 5 && id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')))
+        })
+        .unwrap_or(if input {
+            "Микрофон"
+        } else {
+            "Выход"
+        })
+}
+
+#[test]
+fn windows_prefers_friendly_names_and_hides_ids() {
+    assert_eq!(
+        windows_label("Микрофон", Some("Микрофон (USB)"), None, true),
+        "Микрофон (USB)"
+    );
+    assert_eq!(
+        windows_label("2FA32B08C001D4AA", None, Some("Realtek"), true),
+        "Realtek"
+    );
+    assert_eq!(windows_label("2FA32", None, None, true), "Микрофон");
+}
+
+fn endpoints(input: bool) -> Vec<(String, String, Device, String)> {
     let Ok(all) = cpal::default_host().devices() else {
         return Vec::new();
     };
@@ -69,18 +104,38 @@ fn endpoints(input: bool) -> Vec<(String, String, Device)> {
             } else {
                 d.default_output_config().ok()?;
             }
+            let desc = d.description().ok()?;
+            let name = desc.name();
+            // WASAPI puts PKEY_Device_FriendlyName in the first extended line.
+            let display = if cfg!(windows) {
+                windows_label(
+                    name,
+                    desc.extended().first().map(String::as_str),
+                    desc.driver(),
+                    input,
+                )
+            } else {
+                name
+            };
+            // Keep existing physical routing and calibration keys.
+            let key = if !virtual_device(name) && virtual_device(display) {
+                display
+            } else {
+                name
+            };
             Some((
-                d.description().ok()?.name().to_owned(),
+                key.to_owned(),
                 d.id().ok()?.to_string(),
                 d,
+                display.to_owned(),
             ))
         })
         .collect::<Vec<_>>();
     let mut counts = std::collections::HashMap::new();
-    for (name, _, _) in &list {
+    for (name, _, _, _) in &list {
         *counts.entry(name.clone()).or_insert(0) += 1;
     }
-    for (name, id, _) in &mut list {
+    for (name, id, _, _) in &mut list {
         if counts[name] > 1 {
             *name = qualified(name, id);
         }
@@ -96,10 +151,52 @@ fn qualified(name: &str, id: &str) -> String {
 pub fn devices(input: bool) -> Vec<String> {
     endpoints(input)
         .into_iter()
-        .map(|(name, _, _)| name)
+        .map(|(name, _, _, _)| name)
         .collect()
 }
-fn base_name(name: &str) -> &str {
+pub fn device_menu(input: bool) -> Vec<(String, String)> {
+    let mut rows: Vec<_> = endpoints(input)
+        .into_iter()
+        .map(|(key, _, _, display)| {
+            let label = if crate::legacy::device(base_name(&key)) {
+                crate::legacy::LABEL.to_owned()
+            } else {
+                display
+            };
+            (key, label)
+        })
+        .collect();
+    number_duplicates(&mut rows);
+    rows
+}
+
+fn number_duplicates(rows: &mut [(String, String)]) {
+    let mut used = std::collections::HashSet::new();
+    let mut ordered: Vec<_> = rows.iter_mut().collect();
+    ordered.sort_by(|a, b| a.0.cmp(&b.0));
+    for (_, label) in ordered {
+        let original = label.clone();
+        let mut i = 1;
+        while !used.insert(label.clone()) {
+            i += 1;
+            *label = format!("{original} ({i})");
+        }
+    }
+}
+
+#[test]
+fn menu_numbers_follow_keys_when_devices_reorder() {
+    let mut rows = [
+        ("USB · FFFFFFFF".into(), "Микрофон (USB)".into()),
+        ("USB · AAAAAAAA".into(), "Микрофон (USB)".into()),
+    ];
+    number_duplicates(&mut rows);
+    assert_eq!(rows[0].1, "Микрофон (USB) (2)");
+    assert_eq!(rows[1].1, "Микрофон (USB)");
+    assert_eq!(rows[0].0, "USB · FFFFFFFF");
+}
+
+pub fn base_name(name: &str) -> &str {
     name.rsplit_once(" · ")
         .filter(|(_, tag)| tag.len() == 8 && tag.bytes().all(|b| b.is_ascii_hexdigit()))
         .map_or(name, |(n, _)| n)
@@ -108,8 +205,10 @@ pub fn native_device(name: &str) -> bool {
     let name = base_name(name);
     let n = name.to_ascii_lowercase();
     n == "onda mic"
+        || n.starts_with("onda mic (")
         || n.ends_with("(onda mic)")
         || n == "onda send"
+        || n.starts_with("onda send (")
         || n.ends_with("(onda send)")
         || n == "onda audio"
         || n.ends_with("(onda audio)")
@@ -180,9 +279,9 @@ impl Pipe {
         }
     }
     fn stream(&self, name: &str, input: bool) -> Result<Stream> {
-        let (_, id, d) = endpoints(input)
+        let (_, id, d, _) = endpoints(input)
             .into_iter()
-            .find(|(label, id, _)| {
+            .find(|(label, id, _, _)| {
                 self.id.get().map_or_else(
                     || label == name || qualified(label, id) == name,
                     |known| known == id,
